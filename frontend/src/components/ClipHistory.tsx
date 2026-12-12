@@ -44,6 +44,7 @@ export default function ClipHistory({ clip }: { clip: Clip }) {
           <div key={t.id} className="flex flex-col gap-1 text-sm">
             <VideoPlayer
               src={mediaUrl(t.output_url) ?? ""}
+              showResolution
               className="w-full rounded border border-border"
               style={{ aspectRatio: ratioOf(t.resolution), width: "100%" }}
               loop

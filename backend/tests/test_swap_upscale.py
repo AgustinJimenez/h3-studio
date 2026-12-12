@@ -60,6 +60,44 @@ def test_a_failed_upscale_restores_the_pass_and_records_the_error():
         assert "out of memory" in (p.get("upscale_error") or "")
 
 
+def test_the_face_refiner_gets_the_reference_photos_and_records_them():
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        proj, out = _setup(d)
+        seen: list[dict] = []
+
+        class Jobs:
+            def submit(self, settings, dest, on_done, on_queued=None, on_running=None):
+                Path(dest).parent.mkdir(parents=True, exist_ok=True)
+                _make(Path(dest), 12, "red")  # the face refiner keeps the size
+                on_done(status="done", output_path=str(dest), error=None, duration_seconds=3)
+
+        def build(media, process_id, multiplier, **kw):
+            seen.append({"process_id": process_id, **kw})
+            return {"video_source": media}
+
+        upscale.start("p1", "pass0000aaaa", store_mod=FakeStore(proj), job_store=Jobs(), process_id=upscale.FACE_REFINER,
+                      reference_images=["C:/x/lafi.png"], build_settings=build)
+        assert seen == [{"process_id": "h3facerefine", "reference_images": ["C:/x/lafi.png"]}]
+        new = proj["passes"][0]["history"][-1]
+        assert new["process"] == "h3facerefine" and new["reference_images"] == ["C:/x/lafi.png"] and new["width"] == 96
+
+
+def test_an_upscale_without_photos_calls_the_builder_without_them():
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        proj, out = _setup(d)
+        seen: list[dict] = []
+
+        class Jobs:
+            def submit(self, settings, dest, on_done, on_queued=None, on_running=None):
+                on_done(status="failed", output_path=None, error="x", duration_seconds=1)
+
+        upscale.start("p1", "pass0000aaaa", store_mod=FakeStore(proj), job_store=Jobs(), process_id="flashvsr",
+                      build_settings=lambda media, process_id, multiplier, **kw: seen.append(kw) or {"video_source": media})
+        assert seen == [{}]
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

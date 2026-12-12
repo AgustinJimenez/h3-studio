@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
 import TopNav from "./components/TopNav";
+import SideRail from "./components/SideRail";
 import QueueIndicator from "./components/QueueIndicator";
 import VideosList from "./pages/VideosList";
 import VideoDetail from "./pages/VideoDetail";
@@ -9,12 +10,23 @@ import PromptTagsList from "./pages/PromptTagsList";
 import AnimateJobs from "./pages/AnimateJobs";
 import SwapsList from "./pages/SwapsList";
 import SwapDetail from "./pages/SwapDetail";
+import RemakesList from "./pages/RemakesList";
+import RemakeDetail from "./pages/RemakeDetail";
+import ImageStudio from "./pages/ImageStudio";
+import Assets from "./pages/Assets";
+import Gallery from "./pages/Gallery";
+import Loras from "./pages/Loras";
 
 const rootRoute = createRootRoute({
   component: () => (
     <>
       <TopNav />
-      <Outlet />
+      <div className="flex">
+        <SideRail />
+        <div className="min-w-0 flex-1">
+          <Outlet />
+        </div>
+      </div>
       <QueueIndicator />
     </>
   ),
@@ -68,7 +80,49 @@ const swapDetailRoute = createRoute({
   component: SwapDetail,
 });
 
+const remakesListRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/remakes",
+  component: RemakesList,
+});
+
+const remakeDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/remakes/$id",
+  component: RemakeDetail,
+});
+
+const imageStudioRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/image-studio",
+  validateSearch: (search: Record<string, unknown>): { video?: string } =>
+    typeof search.video === "string" && search.video ? { video: search.video } : {},
+  component: ImageStudio,
+});
+
+const assetsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/assets",
+  component: Assets,
+});
+
+const galleryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/gallery",
+  component: Gallery,
+});
+
+const lorasRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/loras",
+  component: Loras,
+});
+
 const routeTree = rootRoute.addChildren([
+  lorasRoute,
+  galleryRoute,
+  imageStudioRoute,
+  assetsRoute,
   videosListRoute,
   videoDetailRoute,
   charactersListRoute,
@@ -77,6 +131,8 @@ const routeTree = rootRoute.addChildren([
   animateJobsRoute,
   swapsListRoute,
   swapDetailRoute,
+  remakesListRoute,
+  remakeDetailRoute,
 ]);
 
 export const router = createRouter({ routeTree });

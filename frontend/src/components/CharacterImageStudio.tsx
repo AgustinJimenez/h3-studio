@@ -11,12 +11,12 @@ import StatusBadge from "./StatusBadge";
 import { jobTargetDomId } from "../lib/jobFocus";
 import type { Character, CharacterImageGen } from "../schemas";
 
-// Must match backend prompt.CHARACTER_IMAGE_ASPECTS.
+// Must match backend prompt.CHARACTER_IMAGE_ASPECTS (Qwen) and prompt.H3_STILL_ASPECTS (h3).
 const ASPECTS = [
-  { value: "square", label: "Square (1024x1024)" },
-  { value: "portrait", label: "Portrait (896x1152)" },
-  { value: "landscape", label: "Landscape (1152x896)" },
-  { value: "wide", label: "Wide 16:9 (1344x768) — storyboard frames" },
+  { value: "square", label: "Square", qwen: "1024x1024", h3: "1536x1536" },
+  { value: "portrait", label: "Portrait", qwen: "896x1152", h3: "1344x1728" },
+  { value: "landscape", label: "Landscape", qwen: "1152x896", h3: "1728x1344" },
+  { value: "wide", label: "Wide 16:9", qwen: "1344x768", h3: "2048x1152" },
 ];
 const ACTIVE_STATUSES = new Set(["queued", "running"]);
 // Reference note for outfit-only use -- prompt.compose_subject_definitions turns
@@ -81,6 +81,8 @@ export default function CharacterImageStudio({ videoId, character }: { videoId: 
     });
   }
 
+  // H3 still (ComfyUI + Fizgig nodes): the clips' own model drawing one frame; sources are H3 reference images.
+  const isH3 = gen.provider === "h3still";
   const canSubmit = promptText.trim().length > 0 && (mode === "text" || sources.length > 0) && !generate.isPending;
   const provider = providers.find((p) => p.id === gen.provider);
   const loras = provider?.loras ?? [];
@@ -97,6 +99,8 @@ export default function CharacterImageStudio({ videoId, character }: { videoId: 
             ))}
           </select>
         </label>
+        {!isH3 && gen.provider !== "ideogram" && (
+        <>
         <label className="flex flex-col gap-1 text-sm">
           Character LoRA (Qwen-Image 2.1)
           <select value={gen.lora} onChange={(e) => saveGen({ ...gen, lora: e.target.value })}>
@@ -127,6 +131,8 @@ export default function CharacterImageStudio({ videoId, character }: { videoId: 
             onBlur={() => saveGen(gen)}
           />
         </label>
+        </>
+        )}
       </div>
 
       {provider && (provider.note || !provider.available || loraMissing) && (
@@ -143,15 +149,18 @@ export default function CharacterImageStudio({ videoId, character }: { videoId: 
             <input type="radio" className="w-auto" checked={mode === "text"} onChange={() => setMode("text")} /> From text
           </label>
           <label className="flex items-center gap-1.5">
-            <input type="radio" className="w-auto" checked={mode === "edit"} onChange={() => setMode("edit")} /> Edit existing image(s)
+            <input type="radio" className="w-auto" checked={mode === "edit"} onChange={() => setMode("edit")} />{" "}
+            {isH3 ? "With reference images" : "Edit existing image(s)"}
           </label>
         </div>
 
         {mode === "edit" && (
           <div className="mb-2">
             <div className="mb-1 text-sm opacity-75">
-              Source images, in order (refer to them as &lt;image1&gt;, &lt;image2&gt;… in the prompt). The output keeps the first image's
-              size unless Aspect is Wide 16:9 (use that for storyboard first frames). Upload new photos in References above.
+              {isH3
+                ? "Reference images, in order (refer to them as <Picture 1>, <Picture 2>… in the prompt). The output has the Aspect's size."
+                : "Source images, in order (refer to them as <image1>, <image2>… in the prompt). The output keeps the first image's size unless Aspect is Wide 16:9 (use that for storyboard first frames)."}{" "}
+              Upload new photos in References above.
             </div>
             {sourceCandidates.length === 0 && <div className="text-sm text-danger">No image references or generated images yet.</div>}
             <div className="flex flex-wrap gap-2">
@@ -176,11 +185,15 @@ export default function CharacterImageStudio({ videoId, character }: { videoId: 
         )}
 
         <label className="flex flex-col gap-1 text-sm">
-          Prompt{gen.trigger ? ` (will start with "${gen.trigger}, ")` : ""}
+          Prompt{gen.trigger && !isH3 ? ` (will start with "${gen.trigger}, ")` : ""}
           <textarea
             rows={3}
             placeholder={
-              mode === "text"
+              isH3
+                ? mode === "text"
+                  ? "An empty old kitchen at night, peeling green paint, a single bare bulb, a wooden table with two chairs, photorealistic, cinematic lighting"
+                  : "<Picture 1> standing in a sunlit kitchen, full body, wearing a white suit and a red tie, photorealistic, cinematic lighting"
+                : mode === "text"
                 ? "full body, a stocky heavyset man with a round full face, brown skin, a goatee and black-framed glasses, wearing a black leather trench coat, plain grey studio background, soft light, photorealistic"
                 : "Same man from <image1>, now wearing a white suit and red tie. Keep his face, glasses and build unchanged."
             }
@@ -193,7 +206,9 @@ export default function CharacterImageStudio({ videoId, character }: { videoId: 
             Aspect
             <select value={aspect} onChange={(e) => setAspect(e.target.value)}>
               {ASPECTS.map((a) => (
-                <option key={a.value} value={a.value}>{a.label}</option>
+                <option key={a.value} value={a.value}>
+                  {a.label} ({isH3 ? a.h3 : a.qwen}){a.value === "wide" ? " — storyboard frames" : ""}
+                </option>
               ))}
             </select>
           </label>

@@ -30,6 +30,11 @@
   --status-running: #1976d2;
   --status-done: #2e7d32;
   --status-failed: #c62828;
+  /* Soft surface gradients (panels, buttons) and the primary button, as in the design mockup. */
+  --panel-bg: linear-gradient(135deg, #ffffff, #f4f4f8);
+  --btn-bg: linear-gradient(#ffffff, #f1f1f5);
+  --btn-hover-bg: linear-gradient(#f7f3ff, #efe8ff);
+  --primary-bg: linear-gradient(135deg, #8a63ff, #6b3bff);
 
   font: 15px/1.5 system-ui, "Segoe UI", Roboto, sans-serif;
   color-scheme: light dark;
@@ -44,6 +49,10 @@
     --border: #33343c;
     --accent: #9b7bff;
     --accent-text: #111;
+    --panel-bg: linear-gradient(135deg, #1c1e25, #15161b);
+    --btn-bg: linear-gradient(#262830, #1c1d23);
+    --btn-hover-bg: linear-gradient(#2c2636, #221e2b);
+    --primary-bg: linear-gradient(135deg, #9366ff, #7448fa);
   }
 }
 
@@ -93,7 +102,7 @@
     font: inherit;
     cursor: pointer;
     border: 1px solid var(--border);
-    background: var(--bg-alt);
+    background-color: var(--bg-alt);
     color: var(--text-h);
     border-radius: 6px;
     padding: 6px 12px;
@@ -101,6 +110,16 @@
 
   button:hover:not(:disabled) {
     border-color: var(--accent);
+  }
+
+  /* The soft gradient only on buttons without their own background (a Tailwind bg-* class, e.g. an active tab's
+     bg-accent, sets only the color, which a gradient image would cover). */
+  button:not([class*="bg-"]):not(.btn-primary):not(.danger) {
+    background-image: var(--btn-bg);
+  }
+
+  button:not([class*="bg-"]):not(.btn-primary):not(.danger):hover:not(:disabled) {
+    background-image: var(--btn-hover-bg);
   }
 
   button:disabled {
@@ -124,7 +143,8 @@
     width: 100%;
   }
 
-  input[type="checkbox"] {
+  input[type="checkbox"],
+  input[type="radio"] {
     width: auto;
     padding: 0;
     flex-shrink: 0;
@@ -167,4 +187,25 @@
 
 .carousel-slide-from-left {
   animation: carousel-slide-from-left 0.22s ease-out;
+}
+
+/* Design-mockup surfaces: a soft gradient panel, and the purple gradient primary button. In the components layer so a
+   Tailwind utility on the same element still wins. */
+@layer components {
+  .panel {
+    background: var(--panel-bg);
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+  }
+
+  button.btn-primary {
+    background: var(--primary-bg);
+    border-color: color-mix(in srgb, var(--accent) 70%, white);
+    color: #fff;
+  }
+
+  button.btn-primary:hover:not(:disabled) {
+    background: var(--primary-bg);
+    filter: brightness(1.08);
+  }
 }

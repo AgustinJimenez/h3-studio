@@ -4,7 +4,7 @@ import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ChevronDown, ChevronRight, ArrowLeft, MoreHorizontal, List as ListIcon, GalleryHorizontal } from "lucide-react";
-import { mediaUrl } from "../lib/api";
+import { api, mediaUrl } from "../lib/api";
 import {
   useVideo,
   useOptions,
@@ -26,9 +26,12 @@ import PromptGuideDialog from "../components/PromptGuideDialog";
 import ShotPromptEditor from "../components/ShotPromptEditor";
 import ClipCarousel from "../components/ClipCarousel";
 import VideoPlayer from "../components/VideoPlayer";
+import { toast } from "sonner";
 import type { Clip, BasePrompt, ModelTag, QaReport, Character } from "../schemas";
 import { jobTargetDomId, useFocusTarget } from "../lib/jobFocus";
-import StartFramePicker from "../components/StartFramePicker";
+import ClipOpeningField from "../components/ClipOpeningField";
+import { rememberVideo } from "../components/TopNav";
+import FramesSelect from "../components/FramesSelect";
 import ControlVideoField from "../components/ControlVideoField";
 import { formatFrames, formatTotalFrames, renderedFrames } from "../lib/frames";
 
@@ -69,12 +72,10 @@ export default function VideoDetail() {
   // local-only, not persisted, resets to List on reload.
   const [clipViewMode, setClipViewMode] = useState<"list" | "carousel">("carousel");
   // Page-level split: everything setup-related (description/characters/base
-  // prompt/template settings) vs. just the clips themselves -- local-only,
-  // not persisted, resets to General on reload.
-  const [pageTab, setPageTab] = useState<"general" | "clips">("general");
-  // Once clips already exist, the project is past setup and clips are what
-  // you came back to look at -- default straight there instead of making
-  // every reload land back on General. A ref guards this to a single
+  // prompt/template settings) vs. the clip editor -- local-only, not persisted.
+  const [pageTab, setPageTab] = useState<"general" | "clips">("clips");
+  // Video Studio opens on the editor (Clips) as soon as the video has clips (even unrendered ones: a video can be
+  // built from stills first); a brand-new video with none starts on General. A ref guards this to a single
   // decision per video, so switching to General yourself afterward (e.g. to
   // tweak a character) doesn't get silently reverted by a refetch -- but it
   // must be keyed to the video id, not just "has this ever fired": TanStack
@@ -86,11 +87,14 @@ export default function VideoDetail() {
   useEffect(() => {
     if (video && didSetInitialTab.current !== video.id) {
       didSetInitialTab.current = video.id;
-      setPageTab(video.clips.some((c) => c.status === "done") ? "clips" : "general");
+      setPageTab(video.clips.length > 0 ? "clips" : "general");
     }
   }, [video]);
   // Queue indicator "go to this clip": clips only render on the Clips tab.
   useFocusTarget(video?.clips.map((c) => c.id) ?? [], () => setPageTab("clips"));
+  useEffect(() => {
+    if (video?.id) rememberVideo(video.id);
+  }, [video?.id]);
 
   if (error) return <div className="mx-auto max-w-4xl px-4 py-6 text-danger">{error.message}</div>;
   if (!video) return <div className="mx-auto max-w-4xl px-4 py-6">Loading...</div>;
@@ -159,8 +163,36 @@ export default function VideoDetail() {
     reorderClips.mutate(ids);
   }
 
+  const studio = pageTab === "clips" && clipViewMode === "carousel";
   return (
-    <div className="mx-auto max-w-4xl px-4 pb-52 pt-6">
+    // The Clips tab in carousel view uses the whole screen (references | player and prompt | settings); forms stay narrow.
+    <div className={`mx-auto px-4 pb-52 ${studio ? "max-w-[112rem] pt-3" : "max-w-4xl pt-6"}`}>
+      {studio ? (
+        // Video Studio (Clips tab, carousel): one compact line, so the editor starts right under the top bar, as in the design.
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <Link to="/" className="inline-flex items-center gap-1 text-sm"><ArrowLeft size={14} /> Projects</Link>
+          <h1 className="m-0 text-xl font-bold">{video.title}</h1>
+          <div className="flex overflow-hidden rounded-md border border-border text-sm">
+            <button className="border-0 bg-transparent px-3 py-1" onClick={() => setPageTab("general")}>General</button>
+            <button className="border-0 bg-accent px-3 py-1 text-accent-text">Clips</button>
+          </div>
+          <span className="text-xs text-text-muted">
+            {sortedClips.length} clips{doneFramesSoFar > 0 ? ` · ${formatTotalFrames(doneFramesSoFar)} generated` : ""}
+          </span>
+          <span className="ml-auto flex items-center gap-2">
+            <span className="flex overflow-hidden rounded-md border border-border">
+              <button className="flex items-center border-0 bg-transparent" onClick={() => setClipViewMode("list")} title="List view">
+                <ListIcon size={16} />
+              </button>
+              <button className="flex items-center border-0 bg-accent text-accent-text" title="Studio view">
+                <GalleryHorizontal size={16} />
+              </button>
+            </span>
+            <button onClick={() => setGuideOpen(true)}>Prompt guide</button>
+          </span>
+        </div>
+      ) : (
+      <>
       <div className="flex items-center justify-between">
         <Link to="/" className="inline-flex items-center gap-1"><ArrowLeft size={14} /> Videos</Link>
         <button onClick={() => setGuideOpen(true)}>Prompt guide</button>
@@ -181,6 +213,9 @@ export default function VideoDetail() {
           Clips
         </button>
       </div>
+
+      </>
+      )}
 
       {pageTab === "general" && (
       <>
@@ -395,7 +430,7 @@ export default function VideoDetail() {
 
       {pageTab === "clips" && templateSettingsReady && (
       <>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className={`mb-2 flex flex-wrap items-center justify-between gap-2 ${studio ? "hidden" : ""}`}>
         <h2 className="text-xl font-bold">
           Clips ({sortedClips.length}
           {doneFramesSoFar > 0 && `, ${formatTotalFrames(doneFramesSoFar)} generated so far`})
@@ -421,6 +456,9 @@ export default function VideoDetail() {
       </div>
       {clipViewMode === "carousel" ? (
         <ClipCarousel
+          videoId={video.id}
+          templateResolution={String(video.template_settings.resolution ?? "")}
+          templateModel={String(video.template_settings.model_type ?? "")}
           clips={sortedClips}
           characters={video.characters}
           modelTags={video.model_tags}
@@ -444,7 +482,9 @@ export default function VideoDetail() {
             {sortedClips.map((clip, i) => (
               <ClipRow
                 key={clip.id}
+                videoId={video.id}
                 clip={clip}
+                clips={sortedClips}
                 characters={video.characters}
                 modelTags={video.model_tags}
                 isFirst={i === 0}
@@ -481,8 +521,8 @@ export default function VideoDetail() {
             <input type="number" value={newClip.seed} onChange={(e) => setNewClip({ ...newClip, seed: Number(e.target.value) })} />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            Frames
-            <input type="number" value={newClip.video_length} onChange={(e) => setNewClip({ ...newClip, video_length: Number(e.target.value) })} />
+            Length
+            <FramesSelect value={newClip.video_length} onChange={(n) => setNewClip({ ...newClip, video_length: n })} />
           </label>
           <button onClick={addClip}>Add clip</button>
         </div>
@@ -491,13 +531,24 @@ export default function VideoDetail() {
       <div className="my-4 rounded-lg border border-dashed border-border p-3.5">
         <div className="flex items-center justify-between">
           <h3 className="font-semibold text-text-h">Full Video Preview</h3>
-          <button disabled={!anyDone} onClick={() => concatVideo.mutate()}>Re-join clips</button>
+          <div className="flex gap-2">
+            {video.concat_output_url && (
+              <button
+                title="Opens File Explorer on the PC running the app, with this video selected"
+                onClick={() => api.openVideoFolder(id).catch((e: Error) => toast.error(e.message))}
+              >
+                Open folder
+              </button>
+            )}
+            <button disabled={!anyDone} onClick={() => concatVideo.mutate()}>Re-join clips</button>
+          </div>
         </div>
         {video.concat_output_url ? (
           <VideoPlayer
             key={video.concat_output_url}
             className="mt-2 max-w-[480px] rounded"
             src={mediaUrl(video.concat_output_url)}
+            showResolution
           />
         ) : (
           <div className="mt-2 text-sm opacity-60">Full video will automatically update here as clips complete.</div>
@@ -565,7 +616,9 @@ function ClipListMenu({ onCollapse, onExpand }: { onCollapse: () => void; onExpa
 }
 
 function ClipRow({
+  videoId,
   clip,
+  clips,
   characters,
   modelTags,
   isFirst,
@@ -579,7 +632,9 @@ function ClipRow({
   analyzing,
   onDelete,
 }: {
+  videoId: string;
   clip: Clip;
+  clips: Clip[];
   characters: Character[];
   modelTags: ModelTag[];
   isFirst: boolean;
@@ -624,7 +679,7 @@ function ClipRow({
         className="flex min-w-8 cursor-grab flex-col items-center gap-1 font-semibold"
         title="Drag to reorder"
       >
-        #{clip.order}
+        #{clip.order + 1}
       </div>
 
       {!expanded ? (
@@ -681,17 +736,7 @@ function ClipRow({
             )}
             <button className="border-0 bg-transparent p-0 text-danger" onClick={onDelete}>Delete</button>
           </div>
-          <label className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={!!clip.continue_from_previous}
-              disabled={isFirst}
-              className="mt-0.5"
-              onChange={(e) => onUpdate({ continue_from_previous: e.target.checked })}
-            />
-            Continue from previous clip (real video continuation, not just a shared description — the preceding
-            clip must already be done)
-          </label>
+          <ClipOpeningField videoId={videoId} clip={clip} clips={clips} characters={characters} isFirst={isFirst} onChange={onUpdate} />
           <label className="flex items-start gap-2 text-sm" title={!canBridge ? "The next clip must exist and already be done to bridge into it" : undefined}>
             <input
               type="checkbox"
@@ -703,7 +748,6 @@ function ClipRow({
             Bridge to next clip (steer this regeneration to land back on the next clip's existing first frame, so
             the rest of the chain doesn't need to be redone)
           </label>
-          <StartFramePicker clip={clip} characters={characters} onChange={(path) => onUpdate({ start_frame_path: path })} />
       <ControlVideoField clip={clip} onChange={(path) => onUpdate({ control_video_path: path })} onEnabledChange={(enabled) => onUpdate({ control_video_enabled: enabled })} />
           {characters.length > 1 && (
             <fieldset className="flex flex-col gap-1 text-sm">
@@ -738,7 +782,7 @@ function ClipRow({
           {clip.error && <div className="whitespace-pre-wrap rounded border border-danger bg-red-950/30 px-3 py-2 text-danger">{clip.error}</div>}
           {previewUrl && (
             <div className="flex flex-col items-start gap-1">
-              <VideoPlayer className="max-w-[320px] rounded" src={mediaUrl(previewUrl)} />
+              <VideoPlayer className="max-w-[320px] rounded" src={mediaUrl(previewUrl)} showResolution />
               {hasOwnSegment && (
                 <button onClick={() => setPreviewFull(!previewFull)}>
                   {previewFull ? "Show this clip's own segment only" : "Show full chain up to this clip"}

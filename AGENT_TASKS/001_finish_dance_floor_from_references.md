@@ -1,6 +1,6 @@
 # Finish the "Dance floor (from references)" video: clips 2 and 3, then upscale and join
 
-**Status:** In progress (2026-10-05). Clip 1 is done at low res; clips 2 and 3 are close; the final low-res check, the FlashVSR upscale and the full join are still to do.
+**Status:** Done (2026-10-05). Final video: `final_704_tormenta.mp4` in the video's folder (copy in the user's Downloads). See "FINAL STATE" at the end; what was learned is in AGENTS.md "Low-res drafts vs high-res finals".
 **Origin:** a long session (2026-10-02 to 2026-10-05) with the user. They have a source video `dance_floor.mp4` (Homelander -> Lafi shot, back of a head -> crowd with a man in a spotlight, Butcher close-up). The Swap LoRA route failed on it, so we rebuild the video with MiniMax H3 Ref2VA from character reference photos, using the original scenes only as guides. This file lets a fresh agent continue with no memory of that conversation.
 
 ---
@@ -59,3 +59,11 @@
 - A stale "running" status after a backend restart is not reconciled automatically.
 - The Swap LoRA over the whole source video at 320x576 was tried (project `1e99e393...`): scenes 1 and 4 fine, scene 2 flipped Lafi to face the camera (source is from behind), scene 3's far shot too small. Do not pursue it for this video.
 - Task numbering: this is `001`; the WanGP repo has its own `AGENT_TASKS` (001, 002) for other work.
+
+## FINAL STATE (2026-10-05)
+
+- **Clip 1:** 704x1280, PDD, seed 31415, 124 frames (`clips/e462d378..._1f98e25a.mp4`).
+- **Clip 2:** now the whole rest of the scene in one shot: 704x1280, PDD, seed 2718, 345 frames (14.4 s), no continuation (`clips/edf11834..._ae54cf8b.mp4`). Back of Lafi's head, glide down to Markos (head bowed), push-in to a close shot, camera holds, he lifts his head and looks up. Markos's video reference is `controls/butcher_dance_ref_124f_704x1280.mp4`.
+- **Clip 3:** redundant (its close-up is now the end of clip 2). Still in the video and still picked up by "Re-join clips"; the user has not decided whether to delete it.
+- **Final file:** `final_704_tormenta.mp4` = clip 1 + clip 2 joined by hand with ffmpeg (crf 14), audio "La Tormenta de arena.mp3" from 0:29 with a 1 s fade-out. `final_704_with_source_audio.mp4` is the same picture with the original dance_floor audio (it ends at 14.9 s, the rest is silent).
+- The environment character "Dance floor spotlight" now holds a crop of clip 2's last frame without Markos (`characters/ac70c167..._clip2_704_background.png`); the older full frame is still on disk.

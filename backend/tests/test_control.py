@@ -125,6 +125,14 @@ def test_a_continuation_with_context_frames_adds_only_its_own_part_and_keeps_the
     assert paths == ["clip0.mp4", "clip1.mp4", "own2.mp4"] and mixed is True
 
 
+def test_a_continuation_of_an_earlier_clip_keeps_every_clip_in_between():
+    # Clip 3 continues clip 1 (not clip 2): clip 2 stays, and only clip 3's own new part is added.
+    clips = [_clip(0), _clip(1), _clip(2), _clip(3, continue_from_previous=True, continue_from_clip_id="c1", continuation_keep_frames=22,
+                                                   own_segment_path="own3.mp4")]
+    paths, mixed = control.segments_to_join(clips)
+    assert paths == ["clip0.mp4", "clip1.mp4", "clip2.mp4", "own3.mp4"] and mixed is True
+
+
 def test_clips_that_are_not_done_are_left_out():
     paths, _ = control.segments_to_join([_clip(0), _clip(1, status="failed"), _clip(2)])
     assert paths == ["clip0.mp4", "clip2.mp4"]
@@ -156,6 +164,42 @@ def test_a_clip_with_no_trim_ignores_a_stale_own_segment():
 
 def test_video_info_of_a_missing_file_is_none():
     assert control.video_info("nope.mp4") is None
+
+
+def test_the_last_frame_is_the_end_of_the_clip_and_can_be_cropped():
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        src = _halves(d / "prev.mp4", 60)  # frames 0-29 white, 30-59 black
+        whole = cv2.imread(control.last_frame(src, str(d / "whole.png")))
+        assert whole.shape[:2] == (320, 192) and whole.mean() < 40  # the end of the clip, not its start
+        part = cv2.imread(control.last_frame(src, str(d / "part.png"), [0, 0, 0.5, 1]))
+        assert part.shape[:2] == (320, 96)
+
+
+def test_a_frame_can_be_taken_at_the_start_or_at_a_time():
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        src = _halves(d / "prev.mp4", 60)  # 2.5 s: white until 1.25 s, black after
+        assert cv2.imread(control.frame_at(src, str(d / "s.png"), "start")).mean() > 200
+        assert cv2.imread(control.frame_at(src, str(d / "a.png"), 0.5)).mean() > 200
+        assert cv2.imread(control.frame_at(src, str(d / "b.png"), 2.0, [0.5, 0.5, 0.5, 0.5])).mean() < 40
+        try:
+            control.frame_at(src, str(d / "n.png"), -1)
+        except ValueError:
+            return
+        raise AssertionError("a negative time should be rejected")
+
+
+def test_crop_filter_takes_fractions_and_rejects_regions_outside_the_frame():
+    assert control.crop_filter(None) is None
+    assert control.crop_filter([0, 0, 1, 1]) is None
+    assert control.crop_filter([0.25, 0, 0.5, 1]).startswith("crop=")
+    for bad in ([0.5, 0, 0.6, 1], [0, 0, 0, 1], [-0.1, 0, 0.5, 0.5]):
+        try:
+            control.crop_filter(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad} should be rejected")
 
 
 if __name__ == "__main__":

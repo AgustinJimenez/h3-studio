@@ -14,6 +14,12 @@ function when(ts: number | null | undefined) {
   });
 }
 
+function runLabel(run: SwapRun, quality: string) {
+  if (run.method === "viggle") return "Viggle";
+  if (run.method === "upscale") return run.process === "h3facerefine" ? "Face refined" : `Upscaled (${run.process ?? "?"})`;
+  return quality;
+}
+
 function metaOf(
   run: SwapRun,
   projectSize: { width: number; height: number; seed: number },
@@ -43,6 +49,8 @@ export default function SwapSceneResults({
   onDelete,
   onFullRun,
   onTrim,
+  onRefineFace,
+  onUpscale,
 }: {
   scene: SwapScene;
   pass: SwapPass; // the last pass of the scene's chain: its result is what the final video uses
@@ -55,6 +63,9 @@ export default function SwapSceneResults({
   onDelete: (runId: string) => void;
   onFullRun: (seed: number) => void;
   onTrim: (frames: number) => void;
+  // Post-process the result in use; the new clip lands in the history (not in use until picked)
+  onRefineFace?: () => void; // H3 face refiner, toward the cast member's photo
+  onUpscale?: () => void; // FlashVSR x2
 }) {
   const runs = [...pass.history].sort(
     (a, b) => (b.created_at ?? 0) - (a.created_at ?? 0),
@@ -112,11 +123,34 @@ export default function SwapSceneResults({
           </span>
         </label>
       )}
+      {shown.active && (onRefineFace || onUpscale) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {onRefineFace && (
+            <button
+              className="py-0.5 text-xs"
+              disabled={!idle}
+              onClick={onRefineFace}
+              title="H3 Face Refiner: re-renders only the face, toward the cast member's photo; body, motion and background stay. The result is added to the history."
+            >
+              Refine face
+            </button>
+          )}
+          {onUpscale && (
+            <button
+              className="py-0.5 text-xs"
+              disabled={!idle}
+              onClick={onUpscale}
+              title="FlashVSR x2 of this result. The result is added to the history."
+            >
+              Upscale x2
+            </button>
+          )}
+          <span className="text-text-muted">on the result in the final video; the new clip appears in the history</span>
+        </div>
+      )}
+      {pass.upscale_error && <div className="text-xs text-danger">{pass.upscale_error}</div>}
       {runs.length > 1 && (
-        <details
-          className="rounded border border-border bg-bg text-xs"
-          open={runs.length <= 6}
-        >
+        <details className="rounded border border-border bg-bg text-xs">
           <summary className="cursor-pointer px-2 py-1 text-text-muted">
             History · {runs.length} runs
           </summary>
@@ -133,7 +167,7 @@ export default function SwapSceneResults({
                     {when(r.created_at)}
                   </span>
                   <span className="font-semibold uppercase">
-                    {r.method === "viggle" ? "Viggle" : m.quality}
+                    {runLabel(r, m.quality)}
                   </span>
                   {r.edited_frame_url && (
                     <img

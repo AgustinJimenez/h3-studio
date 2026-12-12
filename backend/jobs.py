@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 
 CANCELLED = "Cancelled by user"
+BUSY_MESSAGE = "already has a generation in progress"  # WanGP session still holding the previous job
+RETRY_SECONDS = 1.0
 
 
 class _JobRecord:
@@ -124,11 +126,10 @@ class JobStore:
         self._lock = threading.RLock()
 
     def is_busy(self) -> bool:
+        # The slot stays taken until the finished job's on_done has run (see _on_item_done): a record is marked done just
+        # before that, and treating it as free let a submit() in that gap start a second job alongside the next one.
         with self._lock:
-            if self._active_job_id is None:
-                return False
-            record = self._jobs.get(self._active_job_id)
-            return record is not None and not record.is_done()
+            return self._active_job_id is not None
 
     def queue_length(self) -> int:
         with self._lock:
@@ -186,7 +187,22 @@ class JobStore:
         if item.runner is not None:
             record: _JobRecord | _CallableRecord = _CallableRecord(item.job_id, item.runner, item.dest_path, self._on_item_done(item), item.on_cancel)
         else:
-            job = self._session.submit_task(item.settings)
+            try:
+                job = self._session.submit_task(item.settings)
+            except Exception as exc:  # noqa: BLE001
+                if BUSY_MESSAGE in str(exc):
+                    # The previous generation has not been released by WanGP yet (this runs from its completion
+                    # callback): keep the item first in line and try again shortly instead of losing it.
+                    self._pending.appendleft(item)
+                    timer = threading.Timer(RETRY_SECONDS, self._retry_start)
+                    timer.daemon = True
+                    timer.start()
+                    return
+                # Anything else fails this item only; the rest of the queue goes on.
+                threading.Thread(target=item.on_done, kwargs=dict(status="failed", output_path=None, error=str(exc), duration_seconds=0),
+                                 daemon=True).start()
+                self._maybe_start_next()
+                return
             record = _JobRecord(item.job_id, job, item.dest_path, self._on_item_done(item))
         self._jobs[item.job_id] = record
         self._active_job_id = item.job_id
@@ -194,12 +210,19 @@ class JobStore:
             item.on_running()
         record.start()
 
+    def _retry_start(self) -> None:
+        with self._lock:
+            self._maybe_start_next()
+
     def _on_item_done(self, item: _PendingItem) -> Callable[..., None]:
         def _wrapped(**kwargs: Any) -> None:
-            item.on_done(**kwargs)
-            with self._lock:
-                self._active_job_id = None
-                self._maybe_start_next()
+            try:
+                item.on_done(**kwargs)
+            finally:
+                with self._lock:
+                    if self._active_job_id == item.job_id:
+                        self._active_job_id = None
+                    self._maybe_start_next()
 
         return _wrapped
 
@@ -228,6 +251,12 @@ class JobStore:
             return False
         record.on_cancel()
         return True
+
+    def next_is_callable(self) -> bool:
+        """True when the next job in line is a callable one (all of them run on ComfyUI), so a ComfyUI runner can
+        leave its models loaded for it instead of unloading and reloading them between back-to-back jobs."""
+        with self._lock:
+            return bool(self._pending) and self._pending[0].runner is not None
 
     def snapshot(self) -> list[dict[str, Any]]:
         """Live queue in execution order: the running job (if any) first,

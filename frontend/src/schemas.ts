@@ -55,7 +55,7 @@ export const ModelTagSchema = z.object({
 export type ModelTag = z.infer<typeof ModelTagSchema>;
 
 export const CharacterImageGenSchema = z.object({
-  provider: z.enum(["comfyui", "wangp"]).catch("comfyui"),
+  provider: z.enum(["comfyui", "wangp", "h3still", "ideogram"]).catch("comfyui"),
   lora: z.string().default(""),
   lora_multiplier: z.number().default(1),
   trigger: z.string().default(""),
@@ -92,8 +92,20 @@ export const CharacterSchema = z.object({
   model_tags: z.array(ModelTagSchema).optional().default([]),
   image_gen: CharacterImageGenSchema.default({ provider: "comfyui", lora: "", lora_multiplier: 1, trigger: "" }),
   generated_images: z.array(GeneratedImageSchema).default([]),
+  library_id: z.string().nullable().optional(), // linked to a shared library entry (backend/library.py)
 });
 export type Character = z.infer<typeof CharacterSchema>;
+
+export const LibraryEntrySchema = z.object({
+  id: z.string(),
+  name: z.string().catch(""),
+  kind: z.enum(["person", "environment"]).catch("person"),
+  identity_description: z.string().nullable().catch(""),
+  wardrobe_notes: z.string().nullable().catch(""),
+  references: z.array(z.object({ id: z.string(), type: z.string(), path: z.string(), note: z.string().catch("") })).catch([]),
+  used_in: z.array(z.object({ video_id: z.string(), video_title: z.string(), character_id: z.string() })).catch([]),
+});
+export type LibraryEntry = z.infer<typeof LibraryEntrySchema>;
 
 export const QaVoiceResultSchema = z.object({
   reference_path: z.string(),
@@ -113,12 +125,17 @@ export const ClipSchema = z.object({
   id: z.string(),
   order: z.number(),
   shot_prompt: z.string().default(""),
+  note: z.string().optional().default(""), // timeline label, never sent to the model
+  loras: z.array(z.object({ name: z.string(), multiplier: z.number().catch(1) })).catch([]).optional().default([]),
   seed: z.number().default(-1),
   video_length: z.number().default(362),
   continue_from_previous: z.boolean().optional().default(false),
+  // Which clip a continuation continues; null = the one just before (an earlier one always uses context frames)
+  continue_from_clip_id: z.string().nullable().optional(),
   continuation_keep_frames: z.number().nullable().optional(),
   bridge_to_next: z.boolean().optional().default(false),
   start_frame_path: z.string().nullable().optional(),
+  end_frame_path: z.string().nullable().optional(), // the clip ends exactly on this image (H3 image_end)
   control_video_path: z.string().nullable().optional(),
   control_video_url: z.string().nullable().optional(),
   control_video_enabled: z.boolean().nullable().optional(), // false: attached but left out of the generation
@@ -126,10 +143,57 @@ export const ClipSchema = z.object({
   model_preset: z.string().nullable().optional(), // "pdd8" = fast 8-step model for this clip
   two_phase: z.boolean().nullable().optional(), // draft at half size, H3 latent upscale, refine
   video_references_enabled: z.boolean().nullable().optional(), // false: this clip leaves out the characters' video references
+  audio_references_enabled: z.boolean().nullable().optional(), // false: this clip leaves out the characters' voices
   trim_start_frames: z.number().nullable().optional(), // frames cut off the start of this clip when the video is joined
   upscale: UpscaleSchema.nullable().optional(),
   control_video_info: z.object({ frames: z.number(), width: z.number(), height: z.number(), fps: z.number() }).nullable().optional(),
   active_character_ids: z.array(z.string()).nullable().optional(),
+  // This clip's own references, cited as <Picture N> / <Video N> after the characters' (a prop, a layout, another clip's movement...)
+  shot_references: z
+    .array(z.object({ id: z.string(), type: z.string().catch("image"), path: z.string(), note: z.string().catch("") }))
+    .catch([])
+    .default([]),
+  // Every reference this clip sends to H3, numbered as generation numbers them (backend prompt.clip_reference_list)
+  reference_list: z
+    .object({
+      items: z.array(
+        z.object({
+          tag: z.string(),
+          type: z.enum(["image", "video", "audio"]).catch("image"),
+          path: z.string().nullable(),
+          owner: z.string(),
+          owner_kind: z.string(),
+          role: z.string().catch(""),
+          character_id: z.string().nullable().catch(null),
+          ref_id: z.string().nullable().catch(null),
+          subject: z.string().nullable().catch(null),
+        })
+      ),
+      counts: z.object({ image: z.number(), video: z.number(), audio: z.number() }),
+      limits: z.object({ video: z.number(), audio: z.number() }),
+      warnings: z.array(z.string()).catch([]),
+    })
+    .nullable()
+    .catch(null)
+    .optional(),
+  // A frame of another clip (its current take, taken again at every generation) as an image reference: clip_id null = the
+  // previous clip; at = "start" | "end" | seconds; crop = [x, y, width, height] as fractions of the frame, null = whole
+  frame_reference: z
+    .object({
+      clip_id: z.string().nullable().catch(null),
+      at: z.union([z.literal("start"), z.literal("end"), z.number()]).catch("end"),
+      note: z.string().catch(""),
+      crop: z.array(z.number()).length(4).nullable().catch(null),
+    })
+    .nullable()
+    .catch(null)
+    .optional(),
+  // Older clips: the same as a frame_reference on the end of the previous clip
+  previous_end_reference: z
+    .object({ note: z.string().catch(""), crop: z.array(z.number()).length(4).nullable().catch(null) })
+    .nullable()
+    .catch(null)
+    .optional(),
   status: StatusSchema.catch("draft"),
   job_id: z.string().nullable().optional(),
   output_path: z.string().nullable().optional(),
@@ -137,6 +201,24 @@ export const ClipSchema = z.object({
   output_url: z.string().nullable().optional(),
   own_segment_url: z.string().nullable().optional(),
   tail_frame_urls: z.array(z.string()).optional().default([]),
+  // One-frame H3 renders of this clip's prompt (POST /clips/{id}/stills), for a first frame or a quick look
+  stills: z
+    .array(
+      z.object({
+        id: z.string(),
+        seed: z.number().catch(-1),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        status: StatusSchema.catch("none"),
+        output_path: z.string().nullable().optional(),
+        output_url: z.string().nullable().optional(),
+        error: z.string().nullable().optional(),
+        generation_duration_seconds: z.number().nullable().optional(),
+        created_at: z.number().optional(),
+      })
+    )
+    .optional()
+    .default([]),
   history: z
     .array(
       z.object({
@@ -178,6 +260,21 @@ export const VideoSchema = z.object({
   clips: z.array(ClipSchema).default([]),
   concat_output_path: z.string().nullable().optional(),
   concat_output_url: z.string().nullable().optional(),
+  // Music / sound files on the timeline, mixed under the clips' sound when they are joined
+  soundtrack: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string().catch(""),
+        url: z.string().nullable().catch(null),
+        waveform_url: z.string().nullable().catch(null),
+        duration: z.number().catch(0),
+        start: z.number().catch(0),
+        volume: z.number().catch(1),
+      })
+    )
+    .catch([])
+    .default([]),
   composed_subject_definitions: z.string().optional().default(""),
   composed_retention_analysis: z.string().optional().default(""),
   model_tags: z.array(ModelTagSchema).optional().default([]),
@@ -265,6 +362,7 @@ export const ActiveJobSchema = z.object({
   character_id: z.string().nullable().optional(),
   character_name: z.string().nullable().optional(),
   swap_id: z.string().nullable().optional(),
+  remake_id: z.string().nullable().optional(),
   progress: z
     .object({ stage: z.string(), value: z.number().nullable().optional(), max: z.number().nullable().optional(), fraction: z.number().nullable().optional() })
     .nullable()
@@ -273,13 +371,22 @@ export const ActiveJobSchema = z.object({
 export type ActiveJob = z.infer<typeof ActiveJobSchema>;
 
 export const ImageProviderSchema = z.object({
-  id: z.enum(["comfyui", "wangp"]),
+  id: z.enum(["comfyui", "wangp", "h3still", "ideogram"]),
   name: z.string(),
   available: z.boolean(),
   loras: z.array(z.string()),
   note: z.string().optional().default(""),
 });
 export type ImageProvider = z.infer<typeof ImageProviderSchema>;
+
+export const PresetSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  resolution: z.string().catch(""),
+  model_preset: z.string().catch(""),
+  builtin: z.boolean().catch(false),
+});
+export type Preset = z.infer<typeof PresetSchema>;
 
 export const ModelStatusSchema = z.object({
   model_type: z.string().nullable(),
@@ -304,6 +411,24 @@ export const SwapPersonSchema = z.object({
   cast_id: z.string().nullable().catch(null),
   target_description: z.string().catch(""),
   order: z.number().catch(0),
+  // masked method: what SAM looks for, and which of the people it finds (largest / leftmost / rightmost / index)
+  sam_text: z.string().catch(""),
+  select: z.string().catch("largest"),
+  index: z.number().catch(0),
+  // masked method: how many px beyond the tracked silhouette the model may redraw (empty = the template's 64); a new character
+  // wider than the original (a hat brim, more hair) is cut at this edge
+  expand_px: z.number().nullable().optional(),
+  // manual mask: a box [x1, y1, x2, y2] in source pixels on any source frame, tracked both ways by SAM 2.1 (backend/swap/track.py)
+  track: z
+    .object({
+      frame: z.number(),
+      box: z.array(z.number()).length(4),
+      model: z.string().optional(),
+      expand_px: z.number().optional(),
+      until: z.number().optional(), // source frame after which the mask is blank (a thing that leaves the picture)
+    })
+    .nullable()
+    .catch(null),
 });
 export type SwapPerson = z.infer<typeof SwapPersonSchema>;
 
@@ -322,9 +447,24 @@ export const SwapSceneSchema = z.object({
   frames_24: z.number(),
   chunks: z.array(SwapChunkSchema).catch([]),
   background_text: z.string().catch(""),
+  crop: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number(), zoom: z.number(), follow: z.boolean().optional() }).nullable().catch(null), // render people larger
+  removed: z.boolean().catch(false), // left out of the assembled film (only the last scenes can be)
   people: z.array(SwapPersonSchema).catch([]),
   thumb_url: z.string().nullable().optional(),
   clip_url: z.string().nullable().optional(), // this scene of the original, cut into its own clip
+  mask_preview: z
+    .object({
+      thumbs: z.array(z.object({ frame: z.number(), url: z.string().nullable().optional() })).catch([]),
+      warnings: z.array(z.string()).catch([]),
+      suggested_cuts: z.array(z.number()).catch([]), // source frames where a person is lost / found again: cut the scene there
+      video_url: z.string().nullable().optional(), // the scene's clip with the masks tinted on every frame (the "Show masks" toggle)
+      frames: z.number().catch(0),
+      people: z
+        .array(z.object({ id: z.string(), name: z.string().nullable().optional(), sam_text: z.string().catch(""), color: z.array(z.number()).catch([]) }))
+        .catch([]),
+    })
+    .nullable()
+    .optional(), // the last SAM-only check of this scene's people (masked method)
 });
 export type SwapScene = z.infer<typeof SwapSceneSchema>;
 
@@ -343,6 +483,7 @@ export const SwapRunSchema = z.object({
   extra_loras: z.array(z.tuple([z.string(), z.number()])).catch([]),
   active: z.boolean().catch(false),
   method: z.string().nullable().optional(), // "viggle", "upscale"; empty for the normal swap
+  process: z.string().nullable().optional(), // an "upscale" run's WanGP post-processor: "h3facerefine", "flashvsr", ...
   edited_frame_url: z.string().nullable().optional(), // the still a Viggle run animated
 });
 export type SwapRun = z.infer<typeof SwapRunSchema>;
@@ -361,6 +502,8 @@ export const SwapPassSchema = z.object({
   scene_index: z.number(),
   chunk_index: z.number(),
   person_id: z.string(),
+  person_ids: z.array(z.string()).optional(), // masked method: every person of the scene, in <Picture N> order
+  method: z.string().nullable().optional(), // "masked" for the masked method
   order: z.number(),
   quality: z.string().catch("final"),
   prompt: z.string().catch(""),
@@ -378,6 +521,7 @@ export const SwapPassSchema = z.object({
   stills: z.array(SwapStillSchema).catch([]), // candidate edited frames for the Viggle method
   activity: z.string().nullable().optional(), // "stills" while the candidate stills are being made
   still_error: z.string().nullable().optional(),
+  upscale_error: z.string().nullable().optional(), // the last face refine / upscale of this pass failed
   params: z
     .object({
       character: z.string().catch(""),
@@ -417,12 +561,25 @@ export const SwapProjectSchema = z.object({
     frames: z.number().catch(0),
     duration: z.number().catch(0),
     has_audio: z.boolean().catch(false),
+    // A burned-in logo/watermark the app found (and is removing or has removed): see backend/swap/overlay.py.
+    overlay: z
+      .object({
+        status: z.string().catch("off"), // off | none | queued | running | done | failed
+        boxes: z.array(z.array(z.number())).catch([]),
+        reason: z.string().catch(""),
+        error: z.string().nullable().optional(),
+      })
+      .optional(),
+    overlay_preview_url: z.string().nullable().optional(),
+    // set when the video underneath was replaced (a second swap on top of the first): where it was before
+    previous: z.object({ path: z.string().nullable().optional(), fps: z.number().nullable().optional(), frames: z.number().nullable().optional() }).nullable().optional(),
   }),
   settings: z.object({
     quality: z.string().catch("final"),
     width: z.number().catch(704),
     height: z.number().catch(1248),
     seed: z.number().catch(904234),
+    method: z.string().catch("lora"), // "masked" (V1.5 + SAM masks, every person in one render) or "lora"
   }),
   cast: z.array(SwapCastEntrySchema).catch([]),
   scenes: z.array(SwapSceneSchema).catch([]),

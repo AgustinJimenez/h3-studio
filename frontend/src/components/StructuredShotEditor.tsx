@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Trash2, ChevronUp, ChevronDown } from "lucide-react";
+import { Plus, ChevronUp, ChevronDown, X } from "lucide-react";
 import {
   serializeShotPrompt,
   deriveSpeakerOptions,
@@ -127,7 +127,7 @@ export default function StructuredShotEditor({
                 <ChevronDown size={14} />
               </button>
               <button title="Delete shot" className="border-0 bg-transparent px-1 py-0 text-danger" onClick={() => removeShot(shotIndex)}>
-                <Trash2 size={14} />
+                <X size={14} />
               </button>
             </div>
           </div>
@@ -229,8 +229,8 @@ function SegmentRow({
             onChange={(e) => onUpdate({ ...segment, text: e.target.value })}
           />
         </div>
-        <button title="Delete" className="shrink-0 border-0 bg-transparent px-1 py-0 pt-1 text-danger" onClick={onRemove}>
-          <Trash2 size={14} />
+        <button title="Remove this block" className="shrink-0 border-0 bg-transparent px-1 py-0 pt-1 text-danger" onClick={onRemove}>
+          <X size={14} />
         </button>
       </div>
     );
@@ -289,8 +289,8 @@ function SegmentRow({
           onChange={(e) => onUpdate({ ...segment, text: e.target.value })}
         />
       </div>
-      <button title="Delete" className="shrink-0 border-0 bg-transparent px-1 py-0 pt-1 text-danger" onClick={onRemove}>
-        <Trash2 size={14} />
+      <button title="Remove this block" className="shrink-0 border-0 bg-transparent px-1 py-0 pt-1 text-danger" onClick={onRemove}>
+        <X size={14} />
       </button>
     </div>
   );

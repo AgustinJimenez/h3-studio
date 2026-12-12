@@ -232,6 +232,44 @@ def test_a_failing_edit_keeps_the_stills_already_made_and_restores_the_pass():
         assert len(p["stills"]) == 1 and p["status"] == "draft" and "ComfyUI is not running" in (p.get("still_error") or "")
 
 
+def test_the_control_clip_covers_the_whole_chunk_on_the_frame_grid():
+    assert viggle.clip_length(48) == 124 and viggle.clip_length(124) == 124
+    assert viggle.clip_length(200) == 209 and viggle.clip_length(209) == 209 and viggle.clip_length(210) == 226
+
+
+def test_a_long_chunk_is_rendered_whole_in_sliding_windows():
+    from backend.tests.test_swap_runner import FakeStore, _make, _project
+
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        src = _make(d / "src.mp4", 240, "white")
+        proj = _project(d, src, frames=200)
+        proj["_dir"] = str(d)
+        proj["source"].update(width=96, height=160)
+        proj["passes"][0]["history"] = []
+        frame = d / "edited.png"
+        cv2.imencode(".png", np.full((160, 96, 3), 120, np.uint8))[1].tofile(str(frame))
+        submitted: list[dict] = []
+
+        class Jobs:
+            def submit_callable(self, runner_fn, dest, on_done, on_queued=None, on_running=None, on_cancel=None):
+                out = runner_fn(dest)
+                on_done(status="done", output_path=str(out), error=None, duration_seconds=1)
+
+            def submit(self, settings, dest, on_done, on_queued=None, on_running=None):
+                submitted.append(settings)
+                _make(Path(dest), settings["video_length"], "gray")
+                on_done(status="done", output_path=str(dest), error=None, duration_seconds=2)
+
+        viggle.start("p1", "pass0000aaaa", store_mod=FakeStore(proj), job_store=Jobs(), release_wangp=lambda: None, size=96,
+                     seed=5, frame_path=str(frame))
+        s = submitted[0]
+        assert s["video_length"] == 209 and s["sliding_window_size"] == viggle.WINDOW == 124
+        assert scenes.count_frames(s["video_guide"]) == 209
+        p = proj["passes"][0]
+        assert p["status"] == "done" and scenes.count_frames(p["output_path"]) == 200 and p["raw_frames"] == 209
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

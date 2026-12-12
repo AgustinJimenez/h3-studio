@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Trash2 } from "lucide-react";
-import { useCreateSwap, useDeleteSwap, useSwaps } from "../lib/swapQueries";
+import { ArrowLeft, Copy, Trash2 } from "lucide-react";
+import { useCloneSwap, useCreateSwap, useDeleteSwap, useSwaps } from "../lib/swapQueries";
 import { mediaUrl } from "../lib/api";
 import ConfirmDialog from "../components/ConfirmDialog";
 import StatusBadge from "../components/StatusBadge";
@@ -25,8 +25,10 @@ export default function SwapsList() {
   const { data: swaps, error } = useSwaps();
   const create = useCreateSwap();
   const remove = useDeleteSwap();
+  const clone = useCloneSwap();
   const navigate = useNavigate();
   const [title, setTitle] = useState("");
+  const [removeLogo, setRemoveLogo] = useState(true); // looks for a burned-in logo or watermark and removes it (automatic)
   const [toDelete, setToDelete] = useState<SwapProject | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -34,7 +36,7 @@ export default function SwapsList() {
     e.preventDefault();
     const file = fileRef.current?.files?.[0];
     if (!file) return;
-    const project = await create.mutateAsync({ title: title.trim() || file.name.replace(/\.[^.]+$/, ""), file });
+    const project = await create.mutateAsync({ title: title.trim() || file.name.replace(/\.[^.]+$/, ""), file, removeOverlay: removeLogo });
     if (project) await navigate({ to: "/swaps/$id", params: { id: project.id } });
   }
 
@@ -55,6 +57,10 @@ export default function SwapsList() {
       <form className="mb-6 flex flex-wrap items-center gap-2" onSubmit={submit}>
         <input placeholder="Title (optional)" value={title} onChange={(e) => setTitle(e.target.value)} className="w-56" />
         <input ref={fileRef} type="file" accept="video/*" required />
+        <label className="flex items-center gap-1.5 text-sm" title="The app looks for a burned-in logo or watermark in the video and redraws that area, so the scenes are cut from clean footage. Takes about a minute of detection and several minutes of rendering.">
+          <input type="checkbox" checked={removeLogo} onChange={(e) => setRemoveLogo(e.target.checked)} />
+          Remove burned-in logo / watermark
+        </label>
         <button type="submit" disabled={create.isPending}>
           {create.isPending ? "Uploading…" : "Upload video"}
         </button>
@@ -87,9 +93,21 @@ export default function SwapsList() {
                   </div>
                 )}
               </div>
-              <button className="self-start" title="Delete" onClick={() => setToDelete(p)}>
-                <Trash2 size={14} />
-              </button>
+              <div className="flex flex-col gap-1 self-start">
+                <button
+                  title="Clone: a copy with the same video, cuts, people and cast, without the renders"
+                  disabled={clone.isPending}
+                  onClick={async () => {
+                    const copy = await clone.mutateAsync({ id: p.id });
+                    if (copy) await navigate({ to: "/swaps/$id", params: { id: copy.id } });
+                  }}
+                >
+                  <Copy size={14} />
+                </button>
+                <button title="Delete" onClick={() => setToDelete(p)}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
             </div>
           );
         })}

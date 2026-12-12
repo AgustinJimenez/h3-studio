@@ -10,6 +10,9 @@ export type TrimInfo = { kept: number; raw: number; sceneFrames: number; onApply
 
 export type ResultMeta = { width: number; height: number; quality: string; seed: number; testSize: boolean };
 
+// The scene clips of the original and every swapped result are 24 fps (the H3 frame rate), whatever the source's own rate.
+const OUTPUT_FPS = 24;
+
 export default function SwapCompare({
   scene,
   sourceUrl,
@@ -41,10 +44,28 @@ export default function SwapCompare({
   const result = useRef<MediaPlayerInstance>(null);
   const lastRestart = useRef(0);
   const [playing, setPlaying] = useState(false);
-  // The <video>s mount on the first "Play both": many decoding videos at once starve the GPU ComfyUI renders on.
+  // While a render runs the videos are shown paused (the previous result stays visible as a still, nothing decodes continuously:
+  // many playing videos at once starve the GPU ComfyUI renders on); "Play both" starts them.
   const [asked, setAsked] = useState(false);
   const loaded = asked || idle;
   const src = mediaUrl(originalUrl ?? scene.clip_url); // the scene's own clip of the original
+  // The same clip with the people's masks tinted on every frame (made by "Preview masks"); only for the scene's own clip, not the full render.
+  const maskUrl = !originalUrl ? mediaUrl(scene.mask_preview?.video_url) : null;
+  const [showMask, setShowMask] = useState(false);
+  const shownSrc = showMask && maskUrl ? maskUrl : src;
+  function toggleMask() {
+    const a = original.current;
+    const t = a?.currentTime ?? 0;
+    const wasPlaying = a ? !a.paused : false;
+    setShowMask((v) => !v);
+    // the player loads the other file; put it back at the same moment
+    window.setTimeout(() => {
+      const x = original.current;
+      if (!x) return;
+      x.currentTime = t;
+      if (wasPlaying) void x.play();
+    }, 250);
+  }
   const out = mediaUrl(resultUrl);
 
   // Playing by default whenever nothing is rendering (the players themselves start once they scroll into view).
@@ -102,23 +123,28 @@ export default function SwapCompare({
       <div className="mb-1 flex items-center gap-2 text-xs text-text-muted">
         {showTitle && <span className="font-medium text-text-h">Scene {scene.index + 1}</span>}
         <span>{resultLabel}</span>
-        <button className="ml-auto flex items-center gap-1 py-0.5 text-xs" onClick={toggle}>
+        <button
+          className="ml-auto flex items-center gap-1 py-0.5 text-xs"
+          disabled={!maskUrl}
+          onClick={toggleMask}
+          title={maskUrl ? "Tint the people who get replaced, on every frame of the original" : "Press “Preview masks” on this scene to make the masks"}
+        >
+          {showMask ? "Hide masks" : "Show masks"}
+        </button>
+        <button className="flex items-center gap-1 py-0.5 text-xs" onClick={toggle}>
           {playing ? <Pause size={12} /> : <Play size={12} />} {playing ? "Pause both" : "Play both"}
         </button>
       </div>
-      {!loaded ? (
-        <div className="flex max-w-3xl items-center justify-center rounded border border-border bg-bg p-6 text-xs text-text-muted">
-          A render is running, so the videos stay unloaded to keep the GPU free. Press “Play both” to load them anyway.
-        </div>
-      ) : (
-      <div className="flex flex-wrap items-start gap-4">
-      <div className="grid w-full max-w-3xl grid-cols-2 gap-2 lg:w-[46rem]">
+      {(
+      <div className="space-y-2">
+      <div className="grid w-full grid-cols-2 gap-2">
         <figure className="m-0">
           <VideoPlayer
             playerRef={original}
-            src={src}
+            src={shownSrc}
             muted
-            controls={false}
+            showResolution
+            fps={OUTPUT_FPS}
             autoPlay={loaded}
             onEnded={() => replay(original, 0)}
             className="w-full rounded border border-border bg-black"
@@ -128,16 +154,19 @@ export default function SwapCompare({
         </figure>
         {out ? (
         <figure className="m-0">
-          <VideoPlayer
-            playerRef={result}
-            src={out}
-            muted
-            controls={false}
-            autoPlay={loaded}
-            onEnded={() => replay(result, 0)}
-            className="w-full rounded border border-border bg-black"
-            style={{ aspectRatio: aspect }}
-          />
+          <div className="relative">
+            <VideoPlayer
+              playerRef={result}
+              src={out}
+              muted
+              showResolution
+              fps={OUTPUT_FPS}
+              autoPlay={loaded}
+              onEnded={() => replay(result, 0)}
+              className="w-full rounded border border-border bg-black"
+              style={{ aspectRatio: aspect }}
+            />
+          </div>
           <figcaption className="mt-0.5 text-center text-[10px] uppercase tracking-wide text-text-muted">Swapped</figcaption>
         </figure>
         ) : (
@@ -152,37 +181,31 @@ export default function SwapCompare({
           </figure>
         )}
       </div>
-      {meta && <ResultInfo meta={meta} onFullRun={onFullRun} trim={trim} />}
+      {/* The size / seed / "run at full size" tile goes under the two videos, so the row is only the videos. */}
+      {meta && (
+        <ResultInfo meta={meta} onFullRun={onFullRun} trim={trim} />
+      )}
       </div>
       )}
     </div>
   );
 }
 
-// What the swapped video was rendered with, in the free space beside the pair (visible while scrolling).
+// The seed, the trim control and "run at full size" under the two videos (the quality and size are a badge on the swapped video).
 function ResultInfo({ meta, onFullRun, trim }: { meta: ResultMeta; onFullRun?: () => void; trim?: TrimInfo }) {
   const tone = meta.testSize ? "border-amber-500/60 text-amber-300" : meta.quality === "final" ? "border-emerald-600/60 text-emerald-300" : "border-border text-text-muted";
   return (
-    <div className={`w-52 shrink-0 space-y-1 rounded border px-3 py-2 text-xs ${tone}`}>
-      <div className="text-sm font-semibold uppercase tracking-wide">{meta.quality}</div>
-      <div>
-        <span className="opacity-70">Resolution </span>
-        {meta.width}×{meta.height}
-      </div>
-      <div>
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 rounded border px-3 py-1.5 text-xs ${tone}`}>
+      <span>
         <span className="opacity-70">Seed </span>
         {meta.seed}
-      </div>
+      </span>
+      {meta.testSize && <span className="font-semibold uppercase">Test size</span>}
       {trim && <TrimControl trim={trim} />}
-      {meta.testSize && (
-        <>
-          <div className="font-semibold uppercase">Test size</div>
-          {onFullRun && (
-            <button className="mt-1 w-full py-0.5 text-xs" onClick={onFullRun} title="Same seed, the project's full size">
-              Run at full size (seed {meta.seed})
-            </button>
-          )}
-        </>
+      {meta.testSize && onFullRun && (
+        <button className="ml-auto py-0.5 text-xs" onClick={onFullRun} title="Same seed, the project's full size">
+          Run at full size (seed {meta.seed})
+        </button>
       )}
     </div>
   );
@@ -195,22 +218,20 @@ function TrimControl({ trim }: { trim: TrimInfo }) {
   const n = Number(value);
   const valid = Number.isInteger(n) && n >= 1 && n <= trim.raw;
   return (
-    <div className="space-y-1 border-t border-border/60 pt-1">
-      <div className="opacity-70">
+    <span className="flex flex-wrap items-center gap-1.5 border-l border-border/60 pl-3">
+      <span className="opacity-70">
         Frames kept (24 fps) · render {trim.raw}, scene {trim.sceneFrames}
-      </div>
-      <div className="flex items-center gap-1">
-        <input className="w-16 py-0.5 text-xs" inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, ""))} />
-        <span className="opacity-70">= {valid ? (n / 24).toFixed(2) : "?"}s</span>
-        <button className="ml-auto py-0.5 text-xs" disabled={!valid || n === trim.kept} onClick={() => trim.onApply(n)}>
-          Trim
-        </button>
-      </div>
+      </span>
+      <input className="w-16 py-0.5 text-xs" inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, ""))} />
+      <span className="opacity-70">= {valid ? (n / 24).toFixed(2) : "?"}s</span>
+      <button className="py-0.5 text-xs" disabled={!valid || n === trim.kept} onClick={() => trim.onApply(n)}>
+        Trim
+      </button>
       {trim.kept !== trim.sceneFrames && (
-        <button className="w-full py-0.5 text-xs" onClick={() => trim.onApply(trim.sceneFrames)}>
+        <button className="py-0.5 text-xs" onClick={() => trim.onApply(trim.sceneFrames)}>
           Back to the scene's {trim.sceneFrames} frames
         </button>
       )}
-    </div>
+    </span>
   );
 }

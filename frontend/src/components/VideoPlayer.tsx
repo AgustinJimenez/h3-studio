@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type Ref } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import { MediaPlayer, MediaProvider, type MediaPlayerInstance } from "@vidstack/react";
 import { DefaultVideoLayout, defaultLayoutIcons } from "@vidstack/react/player/layouts/default";
 
@@ -24,6 +24,8 @@ export default function VideoPlayer({
   clipEnd,
   onEnded,
   style,
+  showResolution,
+  fps,
 }: {
   src?: string | null;
   className?: string;
@@ -43,6 +45,10 @@ export default function VideoPlayer({
   clipEnd?: number;
   onEnded?: () => void;
   style?: React.ComponentProps<typeof MediaPlayer>["style"];
+  // Tag in the top-left corner with the file's real pixel size (read from the loaded video, so it is right for upscales too).
+  showResolution?: boolean;
+  // Frame rate shown after the size in that tag, when the caller knows it (a <video> element does not report it).
+  fps?: number;
 }) {
   const player = useRef<MediaPlayerInstance | null>(null);
   const setPlayer = useCallback(
@@ -54,10 +60,40 @@ export default function VideoPlayer({
     [playerRef],
   );
 
+  // Pressing the progress bar (a click or the start of a drag) pauses the video and it stays paused where it is let go, so a frame can be
+  // looked at: before, a playing or looping player carried on as soon as the mouse was released.
+  useEffect(() => {
+    const el = player.current?.el;
+    if (!el) return;
+    const onDown = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".vds-time-slider, media-time-slider")) player.current?.pause();
+    };
+    el.addEventListener("pointerdown", onDown, true);
+    return () => el.removeEventListener("pointerdown", onDown, true);
+  }, [src, controls]);
+
   useEffect(() => {
     if (!onTimeUpdate) return;
     return player.current?.subscribe(({ currentTime }) => onTimeUpdate(currentTime));
   }, [onTimeUpdate]);
+
+  const [resolution, setResolution] = useState<string | null>(null);
+  useEffect(() => {
+    setResolution(null);
+    const el = player.current?.el;
+    if (!showResolution || !el) return;
+    const read = (video: HTMLVideoElement) => {
+      if (video.videoWidth) setResolution(`${video.videoWidth}x${video.videoHeight}`);
+    };
+    const existing = el.querySelector("video");
+    if (existing && existing.readyState >= 1) read(existing);
+    // loadedmetadata does not bubble, so listen in the capture phase on the player element.
+    const onMeta = (e: Event) => {
+      if (e.target instanceof HTMLVideoElement) read(e.target);
+    };
+    el.addEventListener("loadedmetadata", onMeta, true);
+    return () => el.removeEventListener("loadedmetadata", onMeta, true);
+  }, [showResolution, src]);
 
   if (!src) return null;
 
@@ -84,6 +120,12 @@ export default function VideoPlayer({
       controlsDelay={500}
     >
       <MediaProvider />
+      {showResolution && resolution && (
+        <span className="pointer-events-none absolute top-2 left-2 z-10 rounded-full bg-black/65 px-2 py-0.5 text-xs font-medium text-white">
+          {resolution}
+          {fps ? ` · ${fps} fps` : ""}
+        </span>
+      )}
       {controls && (
         <DefaultVideoLayout
           icons={defaultLayoutIcons}

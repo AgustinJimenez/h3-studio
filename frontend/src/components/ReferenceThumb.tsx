@@ -3,9 +3,10 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { referencePreviewUrl } from "../lib/api";
 
-const SIZE_CLASSES: Record<"sm" | "lg", string> = {
+const SIZE_CLASSES: Record<"sm" | "lg" | "fill", string> = {
   sm: "h-10 w-10",
   lg: "h-24 w-24",
+  fill: "aspect-square w-full", // as wide as its container (reference cards in the clip editor)
 };
 
 export default function ReferenceThumb({
@@ -15,7 +16,7 @@ export default function ReferenceThumb({
 }: {
   type: string;
   path?: string | null;
-  size?: "sm" | "lg";
+  size?: "sm" | "lg" | "fill";
 }) {
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -34,7 +35,7 @@ export default function ReferenceThumb({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="shrink-0 cursor-zoom-in border-0 bg-transparent p-0"
+          className={`shrink-0 cursor-zoom-in border-0 bg-transparent p-0 ${size === "fill" ? "w-full" : ""}`}
           title="Click to view full size"
         >
           <img className={`${boxClass} rounded border border-border object-cover`} src={src} alt="" onError={() => setFailed(true)} />

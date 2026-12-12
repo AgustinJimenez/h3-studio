@@ -207,6 +207,7 @@ export default function SwapStillsPanel({
                 <option value="320">320p (fast test)</option>
                 <option value="480">480p</option>
                 <option value="640">640p</option>
+                <option value="1088">1088p (best face, slow)</option>
               </select>
               <input
                 className="w-28 py-0.5 text-xs"

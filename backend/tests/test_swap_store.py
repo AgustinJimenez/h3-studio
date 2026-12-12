@@ -21,6 +21,13 @@ def _with_root(fn):
     return wrapper
 
 
+def _lora(p):
+    """These tests cover the LoRA method (one pass per person per chunk); masked projects are in test_swap_masked."""
+    p["settings"]["method"] = "lora"
+    store.save(p)
+    return p
+
+
 def _cast(outfit_b: str = "a blue coat"):
     return [{"id": "c1", "name": "A", "image_path": "a.png", "appearance": "a tall man", "outfit": "a red coat", "body": ""},
             {"id": "c2", "name": "B", "image_path": "b.png", "appearance": "a short man", "outfit": outfit_b, "body": ""}]
@@ -43,7 +50,7 @@ def test_round_trip_and_folder_layout():
 
 @_with_root
 def test_update_applies_sequential_changes():
-    p = store.new_project("t", SRC)
+    p = _lora(store.new_project("t", SRC))
     store.update(p["id"], lambda pr: pr.update(title="one"))
     store.update(p["id"], lambda pr: pr["plan_notes"].append("two"))
     got = store.find(p["id"])
@@ -52,7 +59,7 @@ def test_update_applies_sequential_changes():
 
 @_with_root
 def test_delete_removes_folder_and_find_raises():
-    p = store.new_project("t", SRC)
+    p = _lora(store.new_project("t", SRC))
     base = store.project_dir(p)
     store.delete(p["id"])
     assert not base.exists()
@@ -66,7 +73,7 @@ def test_delete_removes_folder_and_find_raises():
 
 @_with_root
 def test_build_plan_orders_passes_and_skips_empty_scenes():
-    p = store.new_project("t", SRC)
+    p = _lora(store.new_project("t", SRC))
     built = scenes.build_scenes([100, 200], 300, 30.0, 10)  # 3 scenes of ~80 frames, chunked by 10 -> several chunks
     store.update(p["id"], lambda pr: pr.update(cast=_cast()))
     store.update(p["id"], lambda pr: store.set_scenes(pr, built))
@@ -93,7 +100,7 @@ def test_build_plan_orders_passes_and_skips_empty_scenes():
 
 @_with_root
 def test_empty_outfit_blocks_only_that_pass():
-    p = store.new_project("t", SRC)
+    p = _lora(store.new_project("t", SRC))
     built = scenes.build_scenes([], 60, 30.0, 243)
     store.update(p["id"], lambda pr: (pr.update(cast=_cast(outfit_b="")), store.set_scenes(pr, built)))
     store.update(p["id"], lambda pr: pr["scenes"][0].update(people=_people()))
@@ -105,7 +112,7 @@ def test_empty_outfit_blocks_only_that_pass():
 
 @_with_root
 def test_update_pass_changes_only_that_pass():
-    p = store.new_project("t", SRC)
+    p = _lora(store.new_project("t", SRC))
     built = scenes.build_scenes([], 60, 30.0, 243)
     store.update(p["id"], lambda pr: (pr.update(cast=_cast()), store.set_scenes(pr, built)))
     store.update(p["id"], lambda pr: pr["scenes"][0].update(people=_people()))
@@ -118,7 +125,7 @@ def test_update_pass_changes_only_that_pass():
 
 @_with_root
 def test_rechunk_follows_quality_and_default_size_is_grid_aligned():
-    p = store.new_project("t", SRC)
+    p = _lora(store.new_project("t", SRC))
     built = scenes.build_scenes([], 300, 30.0, 243)  # 240 frames at 24 fps
     store.update(p["id"], lambda pr: store.set_scenes(pr, built))
     pr = store.find(p["id"])
@@ -131,6 +138,40 @@ def test_rechunk_follows_quality_and_default_size_is_grid_aligned():
     assert (w, h) == (704, 1248)
     w, h = store.default_size(1920, 1080)
     assert w % 32 == 0 and h % 32 == 0 and w > h
+
+
+@_with_root
+def test_clone_keeps_the_setup_and_leaves_the_renders_behind():
+    p = store.new_project("Pier", dict(SRC))
+    src = store.project_dir(p) / "source" / "v.mp4"
+    src.write_bytes(b"video")
+    p["source"]["path"] = str(src)
+    p["settings"]["method"] = "lora"
+    p["cast"] = _cast()
+    cut = scenes.build_scenes([100], 300, 30.0, 124)
+    store.set_scenes(p, cut)
+    for sc in p["scenes"]:
+        sc["people"] = _people()
+        sc["background_text"] = "a pier at dusk"
+        sc["mask_preview"] = {"thumbs": ["x.jpg"]}
+    p["scenes"][0]["people"][1]["track"] = {"frame": 5, "box": [1, 2, 3, 4]}
+    p["scenes_confirmed"] = True
+    p = store.build_plan(p)
+    p["passes"][0].update(status="done", output_path="old.mp4", history=[{"id": "h"}])
+    p["final"] = {"path": "film.mp4", "status": "done", "error": None}
+    store.save(p)
+
+    c = store.clone_project(p, "Pier (copy)")
+    assert c["id"] != p["id"] and c["folder"] != p["folder"] and c["title"] == "Pier (copy)"
+    assert Path(c["source"]["path"]).read_bytes() == b"video" and Path(c["source"]["path"]).parent == store.project_dir(c) / "source"
+    assert [x["id"] for x in c["cast"]] == ["c1", "c2"] and c["scenes_confirmed"] is True
+    assert c["scenes"][0]["background_text"] == "a pier at dusk" and c["scenes"][0]["people"][1]["track"]["frame"] == 5
+    assert all("mask_preview" not in sc for sc in c["scenes"])
+    assert len(c["passes"]) == len(p["passes"]) and all(x["status"] in ("draft", "blocked") and not x["output_path"] and not x["history"] for x in c["passes"])
+    assert {x["id"] for x in c["passes"]}.isdisjoint({x["id"] for x in p["passes"]})
+    assert c["final"] == {"path": None, "status": "none", "error": None}
+    # the original is untouched and both are listed
+    assert store.find(p["id"])["passes"][0]["status"] == "done" and {x["id"] for x in store.load_all()} == {p["id"], c["id"]}
 
 
 if __name__ == "__main__":

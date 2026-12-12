@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import prompts, scenes as scenes_mod
+from . import masked, prompts, scenes as scenes_mod
 
 ROOT = Path(__file__).resolve().parent.parent / "data" / "swaps"
 _LOCK = threading.RLock()
@@ -44,7 +44,7 @@ def new_project(title: str, source_info: dict[str, Any]) -> dict[str, Any]:
     project = {
         "id": pid, "title": title or "Swap", "created_at": time.time(), "folder": f"{_slug(title)}-{pid[:8]}",
         "status": "draft", "source": dict(source_info),
-        "settings": {"quality": "final", "width": 704, "height": 1248, "seed": 904234,
+        "settings": {"quality": "final", "width": 704, "height": 1248, "seed": 904234, "method": "masked",
                      "chunk_max_final": 243, "chunk_max_preview": 124},
         "cast": [], "scenes": [], "scenes_confirmed": False, "passes": [], "final": {"path": None, "status": "none", "error": None}, "plan_notes": [],
     }
@@ -53,6 +53,33 @@ def new_project(title: str, source_info: dict[str, Any]) -> dict[str, Any]:
             (project_dir(project) / sub).mkdir(parents=True, exist_ok=True)
         save(project)
     return project
+
+
+def clone_project(source: dict[str, Any], title: str) -> dict[str, Any]:
+    """A new project that starts from `source`: its own copy of the source video, the same settings, cast, cuts, people (texts,
+    selections, manual masks) and scene texts, with every render left behind: fresh planned passes with no runs or history, no
+    assembled film, no cached mask previews. The cast keeps pointing at the same photos, so it can be switched to other people."""
+    pid = uuid.uuid4().hex
+    new = copy.deepcopy(source)
+    new.update({"id": pid, "title": title, "created_at": time.time(), "folder": f"{_slug(title)}-{pid[:8]}", "status": "draft",
+                "final": {"path": None, "status": "none", "error": None}, "passes": [], "plan_notes": []})
+    with _LOCK:
+        for sub in SUBDIRS:
+            (project_dir(new) / sub).mkdir(parents=True, exist_ok=True)
+        src_file = Path(source["source"]["path"])
+        if not src_file.is_file():
+            raise NotFound(f"the source video of {source['title']} is missing: {src_file}")
+        dest = project_dir(new) / "source" / src_file.name
+        shutil.copy2(src_file, dest)
+        new["source"]["path"] = str(dest)
+        for stale in ("original_path", "previous"):  # about files of the old project
+            new["source"].pop(stale, None)
+        for scene in new.get("scenes", []):
+            scene.pop("mask_preview", None)
+        planned = build_plan(new)
+        new["passes"], new["plan_notes"] = planned["passes"], planned["plan_notes"]
+        save(new)
+    return new
 
 
 def save(project: dict[str, Any]) -> None:
@@ -81,6 +108,7 @@ def load_all() -> list[dict[str, Any]]:
 
 def _migrate(project: dict[str, Any]) -> dict[str, Any]:
     """Chunks planned before the 124-frame minimum carry their old padded length; bring them up to date on read."""
+    project.setdefault("settings", {}).setdefault("method", "lora")  # projects from before the masked method used the LoRA one
     if "scenes_confirmed" not in project:  # projects from before the cuts had to be confirmed: confirmed when they already have work
         project["scenes_confirmed"] = bool(project.get("scenes") and (project.get("cast") or project.get("passes")))
     for scene in project.get("scenes", []):
@@ -129,6 +157,22 @@ def build_plan(project: dict[str, Any]) -> dict[str, Any]:
         people = sorted(scene.get("people") or [], key=lambda p: p["order"])
         if not people:
             notes.append(f"Scene {scene['index'] + 1} has no people assigned and was skipped.")
+            continue
+        if out["settings"].get("method") == "masked":
+            # every replaced person of the scene in one render, each scene one chunk (see swap/masked.py)
+            for chunk in scene["chunks"]:
+                entry = {
+                    "id": uuid.uuid4().hex, "scene_index": scene["index"], "chunk_index": chunk["index"],
+                    "person_id": people[0]["id"], "person_ids": [x["id"] for x in people], "order": 0, "method": "masked",
+                    "quality": quality, "prompt": "", "status": "draft", "job_id": None, "output_path": None, "raw_path": None,
+                    "mean_luma": None, "error": None, "seconds": None, "width": None, "height": None, "seed": None, "history": [], "stills": [],
+                }
+                try:
+                    entry["prompt"] = masked.build_prompt(masked.pass_people(out, scene), scene.get("background_text", ""))
+                except masked.MaskedError as exc:
+                    entry["status"] = "blocked"
+                    entry["error"] = str(exc)
+                passes.append(entry)
             continue
         for chunk in scene["chunks"]:
             for person in people:
@@ -193,13 +237,23 @@ def default_size(src_w: int, src_h: int) -> tuple[int, int]:
     return w, h
 
 
-def rechunk(project: dict[str, Any]) -> None:
-    """Recompute every scene's chunks for the project's current quality (preview chunks are shorter)."""
+MASKED_MAX_CHUNK = 10**6  # Relay renders a whole scene in its own overlapping windows: one chunk per scene
+
+
+def max_chunk(project: dict[str, Any]) -> int:
     s = project["settings"]
-    max_chunk = s["chunk_max_preview"] if s["quality"] == "preview" else s["chunk_max_final"]
+    if s.get("method") == "masked":
+        return MASKED_MAX_CHUNK
+    return s["chunk_max_preview"] if s["quality"] == "preview" else s["chunk_max_final"]
+
+
+def rechunk(project: dict[str, Any]) -> None:
+    """Recompute every scene's chunks for the project's current quality and method (preview chunks are shorter; the
+    masked method uses one chunk per scene)."""
+    max_chunk_ = max_chunk(project)
     for scene in project["scenes"]:
         scene["chunks"] = [{"index": i, "start": a, "end": b, "frames_24": b - a + 1, "padded_frames": scenes_mod.render_length(b - a + 1)}
-                           for i, (a, b) in enumerate(scenes_mod.split_chunks(scene["frames_24"], max_chunk))]
+                           for i, (a, b) in enumerate(scenes_mod.split_chunks(scene["frames_24"], max_chunk_))]
 
 
 def size_for_short_side(src_w: int, src_h: int, short: int) -> tuple[int, int]:

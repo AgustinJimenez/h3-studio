@@ -15,6 +15,9 @@ export function formatFrames(requested: number): string {
   return rendered === requested ? `${requested}f (~${seconds}s)` : `${requested}f → renders ${rendered}f (~${seconds}s)`;
 }
 
+/** The lengths H3 renders exactly (17k+5), from its 5.2 s minimum to its 15 s window, for a frames picker. */
+export const GRID_FRAMES: number[] = Array.from({ length: 15 }, (_, i) => 124 + i * 17);
+
 /** A total across clips (already a sum of rendered frames), so no grid rounding. */
 export function formatTotalFrames(frames: number): string {
   return `${frames}f (~${(frames / FPS).toFixed(1)}s)`;

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import JobProgress from "./JobProgress";
 import { useActiveJobs } from "../lib/queries";
+import { useSwapPassParams } from "../lib/swapQueries";
 import { requestFocus } from "../lib/jobFocus";
 import type { ActiveJob } from "../schemas";
 
@@ -17,6 +18,34 @@ function elapsed(startedAt: number | null | undefined, now: number) {
 
 function where(job: ActiveJob) {
   return [job.video_title, job.character_name].filter(Boolean).join(" · ");
+}
+
+// Model, LoRAs (with their strength) and sampler of a swap render, as one short line under the job's title. The full
+// text is the tooltip. Values come from the pass's last run settings.
+function SwapDetail({ job }: { job: ActiveJob }) {
+  const { data: params } = useSwapPassParams(job.kind === "swap" ? job.swap_id : null, job.target_id);
+  if (!params || !params.model) return null;
+  const clean = (s: string) => s.replace(".safetensors", "");
+  // Short names for the one-line view (the tooltip keeps the full file names).
+  const short = (s: string) =>
+    clean(s)
+      .replace(/^minimax_h3_/, "")
+      .replace(/_(comfyui_)?bf16|_fp8_scaled|_int8_convrot|_768p/g, "");
+  const loras = params.loras.map(clean);
+  const line = [short(params.model), ...params.loras.map(short), params.steps ? `${params.steps} steps` : ""].filter(Boolean);
+  const full = [
+    `Model: ${clean(params.model)}`,
+    ...loras.map((l) => `LoRA: ${l}`),
+    `${params.steps} steps · ${params.sampler} / ${params.scheduler}`,
+    params.width ? `${params.width}×${params.height}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return (
+    <span className="line-clamp-3 break-words text-[11px] opacity-55" title={full}>
+      {line.join(" · ")}
+    </span>
+  );
 }
 
 // Floating, app-wide view of the real WanGP queue (running job + pending
@@ -60,6 +89,8 @@ export default function QueueIndicator() {
   async function go(job: ActiveJob) {
     if (job.kind === "animate") {
       await navigate({ to: "/animate-jobs" });
+    } else if (job.kind === "remake" && job.remake_id) {
+      await navigate({ to: "/remakes/$id", params: { id: job.remake_id } });
     } else if (job.kind === "swap" && job.swap_id) {
       await navigate({ to: "/swaps/$id", params: { id: job.swap_id } });
     } else if (job.character_id && job.video_id) {
@@ -95,6 +126,7 @@ export default function QueueIndicator() {
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm">{job.label}</span>
                   {where(job) && <span className="truncate text-xs opacity-65">{where(job)}</span>}
+                  {job.kind === "swap" && <SwapDetail job={job} />}
                   {job.status === "running" && <JobProgress progress={job.progress} />}
                 </span>
                 <span className="ml-auto shrink-0 text-xs opacity-75">

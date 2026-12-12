@@ -57,6 +57,109 @@ def context_tail(src: str, dest: str, keep: int) -> int:
     return n
 
 
+def crop_filter(crop: list[float] | None) -> str | None:
+    """ffmpeg crop for a region given as fractions of the frame, [x, y, width, height]; None for the whole frame."""
+    if not crop:
+        return None
+    x, y, w, h = (float(v) for v in crop)
+    if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 - x + 1e-9 and 0 < h <= 1 - y + 1e-9):
+        raise ValueError(f"crop must be fractions of the frame inside it, got {crop}")
+    if (x, y, w, h) == (0, 0, 1, 1):
+        return None
+    return f"crop=trunc(iw*{w:.4f}/2)*2:trunc(ih*{h:.4f}/2)*2:trunc(iw*{x:.4f}):trunc(ih*{y:.4f})"
+
+
+def media_duration(path: str) -> float | None:
+    result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                            capture_output=True, text=True)
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return None
+
+
+def has_audio(path: str) -> bool:
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path],
+                            capture_output=True, text=True)
+    return bool(result.stdout.strip())
+
+
+def waveform_png(src: str, dest: str) -> str:
+    """A wide waveform picture of an audio file, drawn on the timeline's soundtrack row."""
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src, "-filter_complex",
+                             "aformat=channel_layouts=mono,showwavespic=s=1600x90:colors=#a78bfa", "-frames:v", "1", dest],
+                            capture_output=True, text=True)
+    if result.returncode != 0 or not Path(dest).exists():
+        raise RuntimeError(f"ffmpeg waveform failed: {result.stderr[-500:]}")
+    return dest
+
+
+def mix_soundtrack(src: str, tracks: list[dict], dest: str) -> str:
+    """The joined film with soundtrack files mixed under its own sound: each track delayed to its `start` (seconds into
+    the film) at its `volume`; the film keeps its length (a track running past the end is cut)."""
+    duration = media_duration(src) or 0
+    inputs, chains, labels = ["-i", src], [], []
+    for i, track in enumerate(tracks, start=1):
+        inputs += ["-i", track["path"]]
+        delay = int(max(0.0, float(track.get("start") or 0)) * 1000)
+        chains.append(f"[{i}:a]volume={float(track.get('volume', 1.0)):.3f},adelay={delay}:all=1[t{i}]")
+        labels.append(f"[t{i}]")
+    own = ["[0:a]"] if has_audio(src) else []
+    mix = f"{''.join(own + labels)}amix=inputs={len(own) + len(labels)}:duration=longest:dropout_transition=0:normalize=0[aout]"
+    cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(chains + [mix]),
+           "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.3f}", dest]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not Path(dest).exists():
+        raise RuntimeError(f"ffmpeg soundtrack mix failed: {result.stderr[-800:]}")
+    return dest
+
+
+def trim_media(src: str, dest: str, start: float, end: float) -> str:
+    """Cuts [start, end] seconds of a video or audio file into `dest` (re-encoded, so the cut is frame-exact; the
+    container follows dest's extension) and returns it. H3 takes 2-15 s per reference, so other lengths are refused."""
+    if start < 0 or end <= start:
+        raise ValueError(f"the end ({end}) must come after the start ({start})")
+    length = end - start
+    if length < 2 or length > 15:
+        raise ValueError(f"a reference must be 2-15 s long for H3, this cut is {length:.2f} s")
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", src, "-t", f"{length:.3f}"]
+    if Path(dest).suffix.lower() in (".mp4", ".mov", ".mkv", ".webm"):
+        cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac"]
+    result = subprocess.run(cmd + [dest], capture_output=True, text=True)
+    if result.returncode != 0 or not Path(dest).exists():
+        raise RuntimeError(f"ffmpeg trim failed: {result.stderr[-500:]}")
+    return dest
+
+
+def frame_at(src: str, dest: str, at: str | float = "end", crop: list[float] | None = None) -> str:
+    """Saves one frame of `src` to `dest` and returns it: its first frame ("start"), its last ("end"), or the one at `at`
+    seconds; cropped to `crop` (fractions [x, y, w, h]) when given."""
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    vf = crop_filter(crop)
+    if at == "end":
+        # Decode the last moment and keep overwriting one file: what is left is the last frame.
+        seek, last = ["-sseof", "-0.2"], ["-update", "1"]
+    elif at == "start":
+        seek, last = [], ["-frames:v", "1"]
+    else:
+        seconds = float(at)
+        if seconds < 0:
+            raise ValueError(f"a frame time cannot be negative, got {at}")
+        seek, last = ["-ss", f"{seconds:.3f}"], ["-frames:v", "1"]
+    cmd = [scenes.ffmpeg_exe(), "-y", "-loglevel", "error", *seek, "-i", str(src), *(["-vf", vf] if vf else []), *last, str(dest)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not Path(dest).exists():
+        raise RuntimeError(f"could not take the frame at {at} of {src}: {result.stderr[-400:]}")
+    return str(dest)
+
+
+def last_frame(src: str, dest: str, crop: list[float] | None = None) -> str:
+    """Saves the last frame of `src` (cropped to `crop`, fractions [x, y, w, h], when given) to `dest` and returns it."""
+    return frame_at(src, dest, "end", crop)
+
+
 def lead_in_seconds(keep_frames: int | None, previous_seconds: float, fps: int = FPS) -> float:
     """How much of a continuation clip is inherited from the previous clip: the context frames it was given, or all of the
     previous clip when it was continued whole."""
@@ -87,7 +190,8 @@ def segments_to_join(clips: list[dict[str, Any]]) -> tuple[list[str], bool]:
     for order in sorted(done):
         clip = done[order]
         nxt = done.get(order + 1)
-        if nxt and nxt.get("continue_from_previous") and not nxt.get("continuation_keep_frames") and not nxt.get("trim_start_frames"):
+        if (nxt and nxt.get("continue_from_previous") and not nxt.get("continue_from_clip_id")
+                and not nxt.get("continuation_keep_frames") and not nxt.get("trim_start_frames")):
             continue
         trimmed = bool(clip.get("trim_start_frames"))
         if (trimmed or (clip.get("continue_from_previous") and clip.get("continuation_keep_frames"))) and clip.get("own_segment_path"):

@@ -2,8 +2,10 @@
 
 Instead of a separate reference portrait (which H3 tends to paste into the shot when the face fills the frame), the identity
 comes from a frame of the scene itself, edited so the new person is in the same pose and framing. Two jobs run back to back:
-  1. a callable job: cut the 124-frame control clip, take its first frame and have Qwen image edit swap the person in it;
-  2. a WanGP job: the Viggle-Animate model (3 steps) follows the clip and applies the edited frame's look.
+  1. a callable job: cut the control clip (the whole chunk, at least 124 frames), take its first frame and have Qwen image edit
+     swap the person in it;
+  2. a WanGP job: the Viggle-Animate model (3 steps) follows the clip in sliding windows of 124 frames and applies the edited
+     frame's look. The H3 face refiner (upscale.py, with the cast photo) can then sharpen the face toward the real person.
 WanGP merges these settings with the model's own defaults (defaults/viggle_animate.json)."""
 
 from __future__ import annotations
@@ -24,10 +26,16 @@ WINDOW = 124  # Viggle renders in windows of at most 124 frames
 PROMPT_PLACEHOLDER = "Prompt ignored."  # the model uses a fixed prompt, but WanGP refuses an empty one
 
 
-def build_settings(clip: str, frame: str, width: int, height: int, *, seed: int, output_name: str) -> dict[str, Any]:
+def build_settings(clip: str, frame: str, width: int, height: int, *, seed: int, output_name: str, frames: int = WINDOW) -> dict[str, Any]:
+    """frames: the whole clip's length; WanGP renders it in sliding windows of WINDOW frames."""
     return {"model_type": VIGGLE_MODEL, "video_prompt_type": "IVU", "video_guide": str(clip), "image_refs": [str(frame)],
-            "resolution": f"{width}x{height}", "seed": int(seed), "prompt": PROMPT_PLACEHOLDER, "video_length": WINDOW,
+            "resolution": f"{width}x{height}", "seed": int(seed), "prompt": PROMPT_PLACEHOLDER, "video_length": int(frames),
             "sliding_window_size": WINDOW, "output_filename": output_name}
+
+
+def clip_length(chunk_frames: int) -> int:
+    """Control clip length for a chunk: the whole chunk on the H3 frame grid, never shorter than one Viggle window."""
+    return max(WINDOW, scenes.grid_length(int(chunk_frames)))
 
 
 def first_frame(clip: str, dest: str) -> None:
@@ -131,6 +139,7 @@ def start(project_id: str, pass_id: str, *, store_mod: Any, job_store: Any, rele
     edited = out_dir / f"{pass_id}_{run_id}_viggle_frame.png"
     raw_out = out_dir / f"{pass_id}_{run_id}_viggle_raw.mp4"
     output = out_dir / f"{pass_id}_{run_id}_viggle.mp4"
+    frames = WINDOW if clip_path else clip_length(chunk["frames_24"])  # a clip made elsewhere keeps its own 124-frame length
     t0 = time.time()
 
     def fail(message: str) -> None:
@@ -142,7 +151,7 @@ def start(project_id: str, pass_id: str, *, store_mod: Any, job_store: Any, rele
             shutil.copyfile(clip_path, clip)
         else:
             scenes.extract_segment(project["source"]["path"], str(clip), scene["start_frame_src"], scene["end_frame_src"],
-                                   float(project["source"]["fps"]), chunk["start"], chunk["end"], WINDOW, extend=True)
+                                   float(project["source"]["fps"]), chunk["start"], chunk["end"], frames, extend=True)
         if frame_path:
             _resize_png(frame_path, str(edited), width, height)
             return edited
@@ -159,7 +168,7 @@ def start(project_id: str, pass_id: str, *, store_mod: Any, job_store: Any, rele
     def on_prepared(status: str, output_path: Any = None, error: str | None = None, duration_seconds: float | None = None) -> None:
         if status != "done":
             return fail(error or "preparing the edited frame failed")
-        settings = build_settings(str(clip), str(edited), width, height, seed=seed_value, output_name=f"viggle_{pass_id[:8]}")
+        settings = build_settings(str(clip), str(edited), width, height, seed=seed_value, output_name=f"viggle_{pass_id[:8]}", frames=frames)
 
         def queued(job_id: str) -> None:
             store_mod.update_pass(project_id, pass_id, status="queued", job_id=job_id)

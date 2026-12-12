@@ -5,6 +5,15 @@ import { api, mediaUrl } from "../lib/api";
 import VideoPlayer from "./VideoPlayer";
 import type { Clip } from "../schemas";
 
+const fileName = (p: unknown) => String(p ?? "").split("?")[0].split(/[\\/]/).pop() ?? "";
+
+// True when the clip's upscale was made from its current take (a regenerate leaves the old upscale behind).
+export function isUpscaleCurrent(clip: Clip): boolean {
+  const up = clip.upscale;
+  if (up?.status !== "done" || !up.output_url || !clip.output_url) return false;
+  return fileName(up.last_generation_settings?.video_source) === fileName(clip.output_url);
+}
+
 // FlashVSR spatial upscale of the clip's finished output (a separate file; the raw output is never replaced).
 export default function ClipUpscale({ clip }: { clip: Clip }) {
   const qc = useQueryClient();
@@ -48,9 +57,12 @@ export default function ClipUpscale({ clip }: { clip: Clip }) {
           </span>
         </div>
         {up?.error && <div className="text-xs text-danger">{up.error}</div>}
+        {up?.status === "done" && !isUpscaleCurrent(clip) && (
+          <div className="text-xs text-text-muted">This upscale was made from an older take; upscale again for the current one.</div>
+        )}
         {up?.status === "done" && up.output_url && (
           <div className="w-64">
-            <VideoPlayer src={mediaUrl(up.output_url) ?? ""} className="w-full rounded border border-border" loop muted />
+            <VideoPlayer src={mediaUrl(up.output_url) ?? ""} className="w-full rounded border border-border" loop muted showResolution />
             <a className="text-xs" href={mediaUrl(up.output_url) ?? undefined} target="_blank" rel="noreferrer">
               open file
             </a>

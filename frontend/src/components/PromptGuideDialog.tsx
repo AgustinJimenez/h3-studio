@@ -91,6 +91,39 @@ export default function PromptGuideDialog({ open, onOpenChange }: { open: boolea
               </ul>
             </Section>
 
+            <Section title="Special tags (official MiniMax syntax)">
+              <ul className="list-disc space-y-1.5 pl-5">
+                <li>
+                  <code>&lt;Subject N&gt;</code>, <code>&lt;Picture N&gt;</code>, <code>&lt;Video N&gt;</code>,{" "}
+                  <code>&lt;Audio N&gt;</code>: reference labels; once assigned a label keeps its meaning in every
+                  section. This app numbers them for you (see the clip's References panel).
+                </li>
+                <li>
+                  <code>&lt;d&gt;[Language] text.&lt;/d&gt;</code>: dialogue or lyrics, only inside{" "}
+                  <code>detailed_description</code>; end each statement with . ? or ! before the closing tag.
+                </li>
+                <li>
+                  <code>&lt;Subject 1&gt; (S1)</code>: global speaker ID, numbered in order of the first vocal events and
+                  reused for the same speaker; <code>off-screen</code> marks a speaker outside the frame.
+                </li>
+                <li>
+                  <code>[Shot 1]</code> then <code>[Shot N] At MM:SS.mmm,</code>: cuts inside one clip (keep each shot
+                  at least 1.2 s). H3 only approximates the times.
+                </li>
+                <li>
+                  <code>&lt;scenetrans&gt;</code> / <code>&lt;cutoff&gt;</code>: dialogue across a cut / speech cut off
+                  by the end of the video (syntax is in MiniMax's Video Prompt Writing Guide).
+                </li>
+                <li>Camera movement and lens have no tag: write them as plain English inside the shot ("locked-off", "slow push-in", "85mm profile close-up").</li>
+                <li>
+                  <strong>Which ones work where:</strong> WanGP supports all of them. The HyperFlow Flash model (ComfyUI)
+                  takes <code>&lt;Subject&gt;</code>, <code>&lt;Picture&gt;</code> and <code>&lt;Audio&gt;</code> only
+                  (no video references, first/last frame or continuation yet). Check the clip's notes in AGENTS.md for
+                  what was tested.
+                </li>
+              </ul>
+            </Section>
+
             <Section title="This app's own reference rules">
               <ul className="list-disc space-y-1.5 pl-5">
                 <li>

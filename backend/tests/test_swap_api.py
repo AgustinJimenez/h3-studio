@@ -13,6 +13,11 @@ from backend.swap import api, scenes, store
 class FakeJobStore:
     def __init__(self):
         self.submitted: list[dict] = []
+        self.cancelled: list[str] = []
+
+    def cancel(self, job_id):
+        self.cancelled.append(job_id)
+        return True
 
     def submit_callable(self, runner, dest_path, on_done, on_queued=None, on_running=None, on_cancel=None):
         job_id = f"job{len(self.submitted)}"
@@ -75,6 +80,9 @@ def _create(tc, video):
     with open(video, "rb") as fh:
         r = tc.post("/swaps", data={"title": "Test Clip"}, files={"file": ("src.mp4", fh, "video/mp4")})
     assert r.status_code == 200, r.text
+    # these tests cover the LoRA method (one pass per person per chunk); the masked method is in test_swap_masked
+    r = tc.patch(f"/swaps/{r.json()['id']}", json={"settings": {"method": "lora"}})
+    assert r.status_code == 200, r.text
     return r.json()
 
 
@@ -82,6 +90,7 @@ def _setup_project(tc, video):
     p = _create(tc, video)
     pid = p["id"]
     d = tc.post(f"/swaps/{pid}/detect-scenes").json()
+    tc.post(f"/swaps/{pid}/scenes/confirm", json={"confirmed": True})  # the page opens the scene settings only after the cuts are confirmed
     cast = [{"id": "c1", "name": "Lafi", "image_path": "lafi.png", "appearance": "a slim woman", "outfit": "a green dress", "body": "slim"}]
     scn = [{"index": 0, "background_text": "", "people": [{"id": "p1", "cast_id": "c1", "target_description": "the man", "order": 0}]},
            {"index": 1, "background_text": "", "people": []},
@@ -156,6 +165,8 @@ def test_run_with_nobody_assigned_is_400_and_unknown_ids_404():
     with tmp:
         pid = _create(tc, video)["id"]
         tc.post(f"/swaps/{pid}/detect-scenes")  # scenes, but nobody is assigned in any of them, so nothing is planned
+        assert tc.post(f"/swaps/{pid}/run", json={"quality": "final", "scene_index": None}).status_code == 409  # cuts not confirmed yet
+        tc.post(f"/swaps/{pid}/scenes/confirm", json={"confirmed": True})
         assert tc.post(f"/swaps/{pid}/run", json={"quality": "final", "scene_index": None}).status_code == 400
         assert tc.get("/swaps/nope").status_code == 404
         assert tc.delete("/swaps/nope").status_code == 404
@@ -170,6 +181,7 @@ def test_cancel_queued_pass_marks_cancelled_and_running_interrupts():
         passes = tc.post(f"/swaps/{pid}/run", json={"quality": "final", "scene_index": None}).json()["passes"]
         r = tc.post(f"/swaps/{pid}/passes/{passes[0]['id']}/cancel").json()
         assert r["passes"][0]["status"] == "cancelled" and cl.interrupted == 0
+        assert js.cancelled == [passes[0]["job_id"]]  # the job also leaves the queue, it does not start later
         store.update_pass(pid, passes[1]["id"], status="running")
         tc.post(f"/swaps/{pid}/passes/{passes[1]['id']}/cancel")
         assert cl.interrupted == 1 and cl.freed == 1
@@ -415,6 +427,95 @@ def test_projects_made_before_confirmation_existed_count_as_confirmed_when_they_
     assert st._migrate({"scenes": [], "cast": [], "passes": [], "scenes_confirmed": True})["scenes_confirmed"] is True
 
 
+def test_the_api_keeps_the_pages_order_cuts_then_cast_then_scenes():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid = _create(tc, video)["id"]
+        tc.post(f"/swaps/{pid}/detect-scenes")
+        scn = [{"index": 0, "background_text": "", "people": [{"id": "p1", "cast_id": "c1", "target_description": "the man", "order": 0}]}]
+        assert tc.patch(f"/swaps/{pid}", json={"scenes": scn}).status_code == 409  # cuts not confirmed
+        tc.post(f"/swaps/{pid}/scenes/confirm", json={"confirmed": True})
+        assert tc.patch(f"/swaps/{pid}", json={"scenes": scn}).status_code == 409  # no cast yet
+        cast = [{"id": "c1", "name": "Lafi", "image_path": "lafi.png", "appearance": "a slim woman", "outfit": "a green dress", "body": "slim"}]
+        assert tc.patch(f"/swaps/{pid}", json={"cast": cast, "scenes": scn}).status_code == 200
+
+
+def test_overlay_removal_blocks_the_steps_that_cut_scenes_until_it_finishes():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid = _create(tc, video)["id"]
+        store.update(pid, lambda p: p["source"].update(overlay={"status": "running", "boxes": [[1, 1, 9, 9]]}))
+        assert tc.post(f"/swaps/{pid}/detect-scenes").status_code == 409
+        assert tc.post(f"/swaps/{pid}/plan").status_code == 409
+        assert tc.post(f"/swaps/{pid}/run", json={"quality": "final", "scene_index": None}).status_code == 409
+        store.update(pid, lambda p: p["source"]["overlay"].update(status="done"))
+        assert tc.post(f"/swaps/{pid}/detect-scenes").status_code == 200
+
+
+def test_turning_overlay_removal_off_puts_the_original_source_back():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid = _create(tc, video)["id"]
+        original = store.find(pid)["source"]["path"]
+        store.update(pid, lambda p: p["source"].update(path=original + ".clean.mp4", original_path=original, overlay={"status": "done", "boxes": []}))
+        r = tc.post(f"/swaps/{pid}/overlay", json={"enabled": False}).json()
+        assert r["source"]["path"] == original and "original_path" not in r["source"] and r["source"]["overlay"]["status"] == "off"
+
+
+def test_overlay_detection_on_a_clip_without_a_logo_queues_nothing():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid = _create(tc, video)["id"]
+        r = tc.post(f"/swaps/{pid}/overlay", json={"enabled": True}).json()
+        assert r["source"]["overlay"]["status"] == "none" and js.submitted == []
+
+
+def test_apply_split_cuts_the_scene_and_copies_its_people_into_the_parts():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid, d = _setup_project(tc, video)
+        scn = tc.get(f"/swaps/{pid}").json()["scenes"]
+        first = scn[0]
+        assert tc.post(f"/swaps/{pid}/scenes/0/apply-split").status_code == 400  # no preview yet, nothing suggested
+        mid = first["start_frame_src"] + 8
+        store.update(pid, lambda p: p["scenes"][0].update(mask_preview={"suggested_cuts": [mid]}))
+        r = tc.post(f"/swaps/{pid}/scenes/0/apply-split").json()
+        parts = [s for s in r["scenes"] if s["end_frame_src"] <= first["end_frame_src"] and s["start_frame_src"] >= first["start_frame_src"]]
+        assert len(parts) == 2 and len(r["scenes"]) == len(scn) + 1
+        assert all(len(s["people"]) == 1 and s["people"][0]["cast_id"] == "c1" for s in parts)
+        assert parts[0]["people"][0]["id"] != parts[1]["people"][0]["id"]  # each part has its own person ids
+
+
+def test_replace_source_converts_scene_ranges_and_keeps_people_and_tracks():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid, d = _setup_project(tc, video)
+        before = tc.get(f"/swaps/{pid}").json()
+        # the same film at half the frame rate: every frame number halves
+        half = Path(tmp.name) / "half.mp4"
+        subprocess.run([scenes.ffmpeg_exe(), "-v", "error", "-y", "-i", video, "-r", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(half)], check=True)
+        store.update(pid, lambda p: p["scenes"][0]["people"][0].update(track={"frame": 10, "box": [4.0, 8.0, 40.0, 80.0], "until": 20}))
+        r = tc.post(f"/swaps/{pid}/replace-source", json={"path": str(half)})
+        assert r.status_code == 200, r.text
+        r = r.json()
+        assert r["source"]["fps"] == 12.0 and r["source"]["path"] == str(half) and r["source"]["previous"]["fps"] == 24.0
+        assert [s["start_frame_src"] for s in r["scenes"]] == [round(s["start_frame_src"] / 2) for s in before["scenes"]]
+        assert [len(s["people"]) for s in r["scenes"]] == [len(s["people"]) for s in before["scenes"]]
+        t = r["scenes"][0]["people"][0]["track"]
+        assert t["frame"] == 5 and t["until"] == 10 and t["box"] == [4.0, 8.0, 40.0, 80.0]
+        assert any(p["scene_index"] == 0 for p in r["passes"])  # planned again
+        # a video of another length is refused
+        short = _clip(Path(tmp.name) / "short.mp4", 30)
+        assert tc.post(f"/swaps/{pid}/replace-source", json={"path": short}).status_code == 400
+        assert tc.post(f"/swaps/{pid}/replace-source", json={"use_final": True}).status_code == 400  # nothing assembled yet
+        # the assembled film becomes the source as its OWN copy: assembling again must not write onto the file it reads
+        fin = Path(tmp.name) / "final.mp4"
+        subprocess.run([scenes.ffmpeg_exe(), "-v", "error", "-y", "-i", str(half), "-c", "copy", str(fin)], check=True)
+        store.update(pid, lambda p: p["final"].update(path=str(fin), status="done"))
+        r2 = tc.post(f"/swaps/{pid}/replace-source", json={"use_final": True}).json()
+        assert r2["source"]["path"] != str(fin) and Path(r2["source"]["path"]).is_file()
+
+
 def _scene_patch(index, people, background=""):
     return {"index": index, "background_text": background,
             "people": [{"id": pid, "cast_id": cid, "target_description": t, "order": i} for i, (pid, cid, t) in enumerate(people)]}
@@ -595,6 +696,49 @@ def test_a_replan_keeps_the_stills_of_the_scene():
         store.update_pass(pid, p0["id"], stills=[{"id": "abc", "path": "C:/x/still.png", "prompt": "p", "seed": 1, "created_at": 1.0}])
         r = tc.patch(f"/swaps/{pid}", json={"scenes": [_scene_patch(0, [("p1", "c1", "the man")], "A new wall.")]})
         assert [s["id"] for s in _passes_by_scene(r.json())[0]["stills"]] == ["abc"]
+
+
+def test_the_face_refiner_uses_the_cast_photo_unless_told_not_to():
+    tmp, tc, js, cl, video = _env()
+    with tmp:
+        pid, _ = _setup_project(tc, video)
+        photo = Path(tmp.name) / "lafi.png"
+        photo.write_bytes(b"x")
+        project = tc.get(f"/swaps/{pid}").json()
+        cast = [{**c, "image_path": str(photo)} for c in project["cast"]]
+        assert tc.patch(f"/swaps/{pid}", json={"cast": cast}).status_code == 200
+        p0 = _passes_by_scene(tc.get(f"/swaps/{pid}").json())[0]
+        store.update_pass(pid, p0["id"], status="done", output_path=str(video))
+        seen: list = []
+        real = api.upscale.start
+        api.upscale.start = lambda *a, **kw: seen.append(kw)
+        try:
+            assert tc.post(f"/swaps/{pid}/passes/{p0['id']}/upscale", json={"process_id": "h3facerefine"}).status_code == 200
+            assert tc.post(f"/swaps/{pid}/passes/{p0['id']}/upscale", json={"process_id": "h3facerefine", "use_cast_photo": False}).status_code == 200
+            assert tc.post(f"/swaps/{pid}/passes/{p0['id']}/upscale", json={"process_id": "flashvsr"}).status_code == 200
+            assert [kw["reference_images"] for kw in seen] == [[str(photo)], None, None]
+            assert seen[0]["process_id"] == "h3facerefine" and seen[2]["process_id"] == "flashvsr"
+        finally:
+            api.upscale.start = real
+
+
+
+def test_person_track_is_validated_stored_and_cleared():
+    tmp, tc, js, fc, video = _env()
+    try:
+        pid, _ = _setup_project(tc, video)
+        good = {"id": "p1", "cast_id": "c1", "target_description": "the arm", "order": 0, "track": {"frame": 5, "box": [10, 20, 60, 90], "expand_px": 999}}
+        r = tc.patch(f"/swaps/{pid}", json={"scenes": [{"index": 0, "people": [good]}]})
+        assert r.status_code == 200, r.text
+        assert r.json()["scenes"][0]["people"][0]["track"] == {"frame": 5, "box": [10.0, 20.0, 60.0, 90.0], "expand_px": 256}
+        for bad in ({"frame": 5, "box": [10, 20, 5, 90]}, {"frame": "x", "box": [1, 2, 3, 4]}, {"box": [1, 2, 3, 4]},
+                    {"frame": 1, "box": [1, 2, 3]}, {"frame": 1, "box": [1, 2, 3, 4], "model": "nope"}):
+            r = tc.patch(f"/swaps/{pid}", json={"scenes": [{"index": 0, "people": [{**good, "track": bad}]}]})
+            assert r.status_code == 400, (bad, r.text)
+        r = tc.patch(f"/swaps/{pid}", json={"scenes": [{"index": 0, "people": [{**good, "track": None}]}]})
+        assert r.status_code == 200 and r.json()["scenes"][0]["people"][0]["track"] is None
+    finally:
+        tmp.cleanup()
 
 
 if __name__ == "__main__":

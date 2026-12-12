@@ -19,6 +19,7 @@ confirmed from source, not guessed:
 
 from __future__ import annotations
 
+import random
 import re
 from pathlib import Path
 from typing import Any
@@ -129,6 +130,13 @@ CHARACTER_IMAGE_MODEL_FILENAME = "https://huggingface.co/DeepBeepMeep/Qwen_image
 # "wide" (16:9) matches the H3 clip frame, for storyboard first frames; it
 # also applies to edits (the other aspects follow the edit source's size).
 CHARACTER_IMAGE_ASPECTS = {"square": "1024x1024", "portrait": "896x1152", "landscape": "1152x896", "wide": "1344x768"}
+# The same aspects for H3 stills (provider "h3still", comfy.build_h3_still_graph), at ~2-3 MP where H3 stills look best.
+H3_STILL_ASPECTS = {"square": "1536x1536", "portrait": "1344x1728", "landscape": "1728x1344", "wide": "2048x1152"}
+# Ideogram 4.6 Dev through WanGP (provider "ideogram", added 2026-12-12): text to image, or an edit of the FIRST source image
+# (video_prompt_type "KI": image 1 is edited and sets the output shape, Snapback copies its untouched pixels back).
+IDEOGRAM_MODEL_TYPE = "ideogram4_6"
+IDEOGRAM_MODEL_FILENAME = "https://huggingface.co/DeepBeepMeep/Ideogram4/resolve/main/Ideogram4_6_Transformer_int8_convrot.safetensors"
+IDEOGRAM_ASPECTS = {"square": "1024x1024", "portrait": "896x1152", "landscape": "1152x896", "wide": "1344x768"}
 
 # Template for one entry appended to a character's reference_videos[] list.
 # Four separate inputs, joined into one detailed_description at generation
@@ -222,6 +230,41 @@ def effective_references(character: dict[str, Any]) -> list[dict[str, Any]]:
 def without_video_references(character: dict[str, Any]) -> dict[str, Any]:
     """The character as one clip may see it when that clip leaves the video references out: its pictures and audio stay."""
     return {**character, "references": [r for r in character.get("references") or [] if r.get("type") != "video"], "active_reference_video_id": None}
+
+
+def without_audio_references(character: dict[str, Any]) -> dict[str, Any]:
+    """The character as one clip may see it when that clip leaves the voices out: its pictures and videos stay (a clip
+    with a voice but no line to say makes H3 invent speech)."""
+    return {**character, "references": [r for r in character.get("references") or [] if r.get("type") != "audio"]}
+
+
+SHOT_REFERENCES_KIND = "shot_refs"  # a clip's own reference images, composed after every character
+
+
+def shot_references_entry(clip: dict[str, Any]) -> dict[str, Any] | None:
+    """A clip's own reference images (a prop, a layout, a lighting look...) as a roster entry placed after every
+    character, so the characters' <Picture N> numbers stay the same with or without them. It gets no <Subject N>
+    and no place in the people count; each image is cited with its note."""
+    refs = [r for r in clip.get("shot_references") or [] if (r.get("path") or "").strip()]
+    if not refs:
+        return None
+    return {"kind": SHOT_REFERENCES_KIND, "name": "this shot", "retention": "attribute_transfer",
+            "references": [{"type": shot_reference_type(r), "path": r["path"].strip(),
+                            "note": (r.get("note") or "").strip() or "a visual reference for this shot"} for r in refs]}
+
+
+VIDEO_SUFFIXES = (".mp4", ".mov", ".webm", ".mkv", ".avi")
+
+
+def shot_reference_type(ref: dict[str, Any]) -> str:
+    """"video" for a clip used as a movement/camera reference (cited as <Video N>), otherwise "image"."""
+    if ref.get("type") in ("image", "video"):
+        return ref["type"]
+    return "video" if (ref.get("path") or "").strip().lower().endswith(VIDEO_SUFFIXES) else "image"
+
+
+def _is_subject(character: dict[str, Any]) -> bool:
+    return character.get("kind") != SHOT_REFERENCES_KIND
 
 
 def compose_references(characters: list[dict[str, Any]]) -> dict[str, Any]:
@@ -340,8 +383,14 @@ def compose_subject_definitions(characters: list[dict[str, Any]], picture_offset
     is <Picture 2>") -- reference pictures are numbered after them."""
     lines = []
     img_i, vid_i, aud_i = picture_offset, 0, 0
-    for index, character in enumerate(characters):
-        subject_n = index + 1
+    subject_n = 0
+    for character in characters:
+        if not _is_subject(character):
+            labeled, img_i, vid_i, aud_i = _labeled_references(character, img_i, vid_i, aud_i)
+            lines += [f"{label} is a reference {'video' if label.startswith('<Video') else 'image'} for this shot only: {note}."
+                      for label, note, _ in labeled]
+            continue
+        subject_n += 1
         name = character.get("name") or f"Character {subject_n}"
         # Trailing period stripped: the identity text is spliced mid-sentence
         # (", preserving <identity>, and whose ... comes from ..."), so a
@@ -377,8 +426,13 @@ def compose_retention_analysis(characters: list[dict[str, Any]], picture_offset:
     own line rather than given a separate weak_reference entry."""
     lines = []
     img_i, vid_i, aud_i = picture_offset, 0, 0
-    for index, character in enumerate(characters):
-        subject_n = index + 1
+    subject_n = 0
+    for character in characters:
+        if not _is_subject(character):
+            labeled, img_i, vid_i, aud_i = _labeled_references(character, img_i, vid_i, aud_i)
+            lines += [f"{label} (shot reference): attribute_transfer - {note}." for label, note, _ in labeled]
+            continue
+        subject_n += 1
         retention = character.get("retention") or "fully_preserved"
         identity = (character.get("identity_description") or "").strip().rstrip(".").rstrip()
         detail = f" - {identity}" if identity else ""
@@ -404,7 +458,7 @@ def compose_cardinality_directive(characters: list[dict[str, Any]]) -> str:
     Cardinality" guidance elsewhere in this file, now made structural
     instead of something to remember to type by hand every time)."""
     names = [character.get("name") or f"Character {i + 1}" for i, character in enumerate(characters or [])
-             if character.get("kind") != "environment"]
+             if character.get("kind", "person") in ("person", "", None)]
     if not names:
         return ""
     if len(names) == 1:
@@ -420,6 +474,107 @@ def compose_cardinality_directive(characters: list[dict[str, Any]]) -> str:
         f"{no_dupes} NO cloning of any subject, NO twins, NO background extras, NO crowd. If in doubt, render "
         "fewer people, never more."
     )
+
+
+def _norm(path: str | None) -> str:
+    return (path or "").strip().replace("\\", "/").lower()
+
+
+def clip_frames(clip: dict[str, Any], bridge_end_frame_path: str | None = None) -> tuple[str | None, str | None]:
+    """The clip's first and last frame files. The bridge frame (the next clip's first frame) wins over a chosen last frame."""
+    start = (clip.get("start_frame_path") or "").strip() or None
+    end = bridge_end_frame_path or ((clip.get("end_frame_path") or "").strip() or None)
+    return start, end
+
+
+def clip_roster(video: dict[str, Any], clip: dict[str, Any], bridge_end_frame_path: str | None = None) -> list[dict[str, Any]]:
+    """The characters (and the shot-references entry) one clip is composed from. Each file is sent to H3 once, in one
+    role, in priority order first/last frame > shot reference > character reference: a character's photo used as this
+    clip's first frame, or added to it as a shot reference, is left out of that character's references for this clip
+    only (other clips keep it)."""
+    characters = active_characters_for_clip(video, clip)
+    if clip.get("video_references_enabled") is False:
+        characters = [without_video_references(c) for c in characters]
+    if clip.get("audio_references_enabled") is False:
+        characters = [without_audio_references(c) for c in characters]
+    start, end = clip_frames(clip, bridge_end_frame_path)
+    frames = {_norm(p) for p in (start, end) if p}
+    shot = shot_references_entry(clip)
+    if shot:
+        shot = {**shot, "references": [r for r in shot["references"] if _norm(r.get("path")) not in frames]}
+        if not shot["references"]:
+            shot = None
+    taken = frames | {_norm(r.get("path")) for r in (shot or {}).get("references") or []}
+    if taken:
+        characters = [{**c, "references": [r for r in c.get("references") or [] if _norm(effective_path(r)) not in taken]}
+                      if not c.get("active_reference_video_id") else c for c in characters]
+    return [*characters, *([shot] if shot else [])]
+
+
+def clip_reference_list(video: dict[str, Any], clip: dict[str, Any]) -> dict[str, Any]:
+    """Every reference one clip sends to H3, in the order and with the tags generation gives them, for the clip editor's
+    References panel: the first frame (and the bridge's last frame) as <Picture 1..k>, then each character's and place's
+    references (renumbered after the anchors, as build_prompt_string does), then the clip's own shot references, then
+    the control video. "Frame from a clip" and the bridge frame are taken at generation time, so they have no file yet.
+    Uses _labeled_references, the same numbering compose_subject_definitions emits."""
+    roster = clip_roster(video, clip)
+    shot_ids = {(r.get("path") or "").strip(): r.get("id") for r in clip.get("shot_references") or []}
+    items: list[dict[str, Any]] = []
+
+    def add(tag, ref_type, path, owner, owner_kind, role, character_id=None, ref_id=None, subject=None):
+        items.append({"tag": tag, "type": ref_type, "path": path, "owner": owner, "owner_kind": owner_kind, "role": role,
+                      "character_id": character_id, "ref_id": ref_id, "subject": subject})
+
+    img_i = vid_i = aud_i = 0
+    start = (clip.get("start_frame_path") or "").strip()
+    if start:
+        img_i += 1
+        add(f"<Picture {img_i}>", "image", start, "first frame", "first_frame", "the shot opens exactly on this image")
+    if clip.get("bridge_to_next"):
+        img_i += 1
+        add(f"<Picture {img_i}>", "image", None, "next clip's first frame", "bridge", "the shot ends on it (taken at generation)")
+    elif (clip.get("end_frame_path") or "").strip():
+        img_i += 1
+        add(f"<Picture {img_i}>", "image", clip["end_frame_path"].strip(), "last frame", "last_frame", "the shot ends exactly on this image")
+    subject_i = 0
+    for character in roster:
+        is_shot = character.get("kind") == SHOT_REFERENCES_KIND
+        is_place = character.get("kind") == "environment"
+        if not is_shot:
+            subject_i += 1
+        labeled, img_i, vid_i, aud_i = _labeled_references(character, img_i, vid_i, aud_i)
+        for label, note, ref in labeled:
+            path = effective_path(ref)
+            kind = {"<P": "image", "<V": "video", "<A": "audio"}[label[:2]]
+            default_role = "a visual reference for this shot" if is_shot else (
+                "the place" if is_place else {"image": "identity", "video": "video reference", "audio": "voice"}[kind])
+            add(label, kind, path, character.get("name") or ("this shot" if is_shot else "(unnamed)"),
+                "shot" if is_shot else ("place" if is_place else "person"), note or default_role,
+                character_id=None if is_shot else character.get("id"),
+                ref_id=shot_ids.get(path.strip()) if is_shot else ref.get("id"),
+                subject=None if is_shot else f"<Subject {subject_i}>")
+    frame_ref = clip.get("frame_reference") or (
+        {"clip_id": None, "at": "end"} if clip.get("previous_end_reference") else None)
+    if frame_ref:
+        img_i += 1
+        add(f"<Picture {img_i}>", "image", None, "frame from a clip", "frame_reference",
+            (frame_ref.get("note") or "").strip() or "the same place (taken from that clip at generation)")
+    control = (clip.get("control_video_path") or "").strip()
+    if control and clip.get("control_video_enabled", True):
+        vid_i += 1
+        add(f"<Video {vid_i}>", "video", control, "control video", "control", "depth guide: camera, layout and motion")
+
+    counts = {t: sum(1 for i in items if i["type"] == t) for t in ("image", "video", "audio")}
+    warnings = []
+    if counts["video"] > 2:
+        warnings.append(f"{counts['video']} videos: H3 takes at most 2")
+    if counts["audio"] > 2:
+        warnings.append(f"{counts['audio']} audio files: H3 takes at most 2")
+    if counts["audio"] > counts["image"] + counts["video"]:
+        warnings.append("more audio than image/video references: H3 needs at least as many visual references as audio ones")
+    if control and counts["video"] > 1:
+        warnings.append("a control video can't be combined with video references")
+    return {"items": items, "counts": counts, "limits": {"video": 2, "audio": 2}, "warnings": warnings}
 
 
 def active_characters_for_clip(video: dict[str, Any], clip: dict[str, Any]) -> list[dict[str, Any]]:
@@ -526,7 +681,8 @@ def _finalize_settings(
     # (wgp.py resize_and_remove_background; only a "K" first image is spared),
     # which reduced environment/set references to cut-out furniture -- the room
     # was then re-invented per shot. Keep backgrounds when an environment is in.
-    if any(c.get("kind") == "environment" for c in characters):
+    # Shot reference images (layouts, lighting, props in context) need their backgrounds for the same reason.
+    if any(c.get("kind") in ("environment", SHOT_REFERENCES_KIND) for c in characters):
         settings["remove_background_images_ref"] = 0
     return settings
 
@@ -536,7 +692,108 @@ H3_PHASE_2_NOISE_LEVEL_START = 0.9035  # models/minimax_h3/constants.py's defaul
 # Per-clip model choice, applied over the video's template (the fast 8-step checkpoint for quick tests of one clip).
 MODEL_PRESETS = {
     "pdd8": {k: DEFAULT_TEMPLATE_SETTINGS[k] for k in ("model_type", "model_filename", "num_inference_steps", "guidance_phases")},
+    # Veda sparse attention (WanGP v18) comparison: the standard pruned model, its Veda variant, and an experimental
+    # PDD + Veda finetune (wan2gp finetunes/minimax_h3_ref2va_pruned_pdd_veda.json, local, not an official variant).
+    "pruned20": {"model_type": "minimax_h3_ref2va_pruned", "model_filename": DEFAULT_TEMPLATE_SETTINGS["model_filename"],
+                 "num_inference_steps": 20, "guidance_phases": 1},
+    "veda20": {"model_type": "minimax_h3_ref2va_pruned_veda", "model_filename": DEFAULT_TEMPLATE_SETTINGS["model_filename"],
+               "num_inference_steps": 20, "guidance_phases": 1, "override_attention": "veda"},
+    "pdd8veda": {"model_type": "minimax_h3_ref2va_pruned_pdd_veda", "model_filename": DEFAULT_TEMPLATE_SETTINGS["model_filename"],
+                 "num_inference_steps": 8, "guidance_phases": 1, "override_attention": "veda"},
+    # HyperFlow H3 Flash 14B runs in ComfyUI, not WanGP (see COMFY_MODEL_PRESETS): the WanGP keys here are only what the settings
+    # builder needs to compose the prompt and references, they are never sent to WanGP.
+    "hyperflow": {k: DEFAULT_TEMPLATE_SETTINGS[k] for k in ("model_type", "model_filename", "num_inference_steps", "guidance_phases")},
+    "pika": {k: DEFAULT_TEMPLATE_SETTINGS[k] for k in ("model_type", "model_filename", "num_inference_steps", "guidance_phases")},
 }
+
+# Model presets that render through ComfyUI instead of WanGP (generate_clip branches on this).
+COMFY_MODEL_PRESETS = {"hyperflow": "hyperflow", "pika": "pika"}
+
+
+class UnsupportedForEngine(ValueError):
+    pass
+
+
+def plain_clip_prompt(video: dict[str, Any], clip: dict[str, Any], shot_text: str) -> str:
+    """The prompt of a clip that opens on an image (HyperFlow's image-to-video node has no <Subject>/<Picture> labels): the
+    shot as prose with each <Subject N> replaced by that character's name, behind the photorealism baseline, then the video's
+    sound and music."""
+    people = [c for c in clip_roster(video, clip) if c.get("kind") != SHOT_REFERENCES_KIND]
+    text = shot_text
+    for i, c in enumerate(people, start=1):
+        text = text.replace(f"<Subject {i}>", (c.get("name") or "").strip() or f"person {i}")
+    base = video.get("base_prompt") or {}
+    parts = [CINEMATIC_REALISM_PRESET, text.strip()]
+    if (base.get("overall_soundscape") or "").strip():
+        parts.append("Sound: " + base["overall_soundscape"].strip())
+    if (base.get("non_diegetic_music") or "").strip():
+        parts.append("Music: " + base["non_diegetic_music"].strip())
+    return " ".join(parts)
+
+
+def build_hyperflow_params(video: dict[str, Any], clip: dict[str, Any], settings: dict[str, Any], shot_text: str | None = None,
+                           provider: str = "hyperflow") -> dict[str, Any]:
+    """What comfy.build_hyperflow_graph needs for a clip, from the settings build_generation_settings composed (so the
+    prompt and the <Picture N> / <Audio N> order are exactly the app's own). First version: prompt, image references and
+    voices only; what needs WanGP's own machinery is refused with a clear message instead of being silently dropped."""
+    unsupported = [label for label, present in (
+        ("continuing a clip", clip.get("continue_from_previous")),
+        ("a bridge to the next clip", clip.get("bridge_to_next")),
+        ("video references / a control video", settings.get("video_guide") or settings.get("video_guide2")),
+    ) if present]
+    if unsupported:
+        raise UnsupportedForEngine("HyperFlow (ComfyUI) does not support " + ", ".join(unsupported) + " yet: pick a WanGP model for this clip")
+    width, height = (int(v) for v in str(settings["resolution"]).lower().split("x"))
+    first = (clip.get("start_frame_path") or "").strip()
+    if provider == "pika" and (first or (clip.get("end_frame_path") or "").strip()):
+        raise UnsupportedForEngine("Pika (ComfyUI) does not support a first or last frame yet: pick HyperFlow or a WanGP model for this clip")
+    last = (clip.get("end_frame_path") or "").strip()
+    if last and not first:
+        raise UnsupportedForEngine("HyperFlow (ComfyUI) needs a first frame when the clip has a last frame")
+    if first:
+        # Opens (and maybe ends) on an image: the FL2VA checkpoint, which takes the frames and the prose prompt only
+        # (no reference images or voices: the frames carry the identity).
+        return {
+            "provider": "hyperflow",
+            "frames": ["first", "last"] if last else ["first"],
+            "prompt": plain_clip_prompt(video, clip, shot_text if shot_text is not None else (clip.get("shot_prompt") or "")),
+            "seed": int(settings["seed"]) if int(settings["seed"]) >= 0 else random.randint(0, 2**31 - 1),
+            "width": width,
+            "height": height,
+            "length": int(settings["video_length"]),
+            "source_paths": [first] + ([last] if last else []),
+            "audio_paths": [],
+            "output_prefix": f"h3studio/{video['id']}_clip_{clip['id']}_hyperflow",
+        }
+    return {
+        "provider": provider,
+        "prompt": settings["prompt"],
+        "seed": int(settings["seed"]) if int(settings["seed"]) >= 0 else random.randint(0, 2**31 - 1),
+        "width": width,
+        "height": height,
+        "length": int(settings["video_length"]),
+        "source_paths": list(settings.get("image_refs") or []),
+        "audio_paths": [p for p in (settings.get("audio_guide"), settings.get("audio_guide2")) if p],
+        "output_prefix": f"h3studio/{video['id']}_clip_{clip['id']}_hyperflow",
+    }
+
+
+def _add_clip_loras(settings: dict[str, Any], clip: dict[str, Any]) -> None:
+    """The clip's own LoRAs (clip.loras = [{name, multiplier}]) after any the template already activates; WanGP takes
+    them as a file-name list plus one space-separated multiplier per LoRA, in the same order."""
+    extra = [lora for lora in clip.get("loras") or [] if (lora.get("name") or "").strip()]
+    if not extra:
+        return
+    names = list(settings.get("activated_loras") or [])
+    multipliers = (settings.get("loras_multipliers") or "").split()
+    multipliers += ["1"] * (len(names) - len(multipliers))
+    for lora in extra:
+        if lora["name"] in names:
+            continue
+        names.append(lora["name"].strip())
+        multipliers.append(f"{float(lora.get('multiplier', 1.0)):g}")
+    settings["activated_loras"] = names
+    settings["loras_multipliers"] = " ".join(multipliers)
 
 
 def build_generation_settings(
@@ -573,14 +830,12 @@ def build_generation_settings(
         # H3's latent upscaler: a draft at half the size, its latent upscaled 2x, then refined at the full size
         # (the PDD checkpoint locks guidance_phases to 1, so the preset wins).
         template.update({"guidance_phases": 2, "switch_threshold": H3_PHASE_2_NOISE_LEVEL_START})
-    characters = active_characters_for_clip(video, clip)
-    if clip.get("video_references_enabled") is False:
-        characters = [without_video_references(c) for c in characters]
+    characters = clip_roster(video, clip, bridge_end_frame_path)
     # Storyboard first frame (image_start / "S"): the clip opens exactly on
     # this image -- a Qwen still made as an edit of the set image, so every
     # cut starts in the same room. WanGP orders anchors start, then end.
-    start_frame_path = (clip.get("start_frame_path") or "").strip() or None
-    anchors = [kind for kind, path in (("first", start_frame_path), ("last", bridge_end_frame_path)) if path]
+    start_frame_path, end_frame_path = clip_frames(clip, bridge_end_frame_path)
+    anchors = [kind for kind, path in (("first", start_frame_path), ("last", end_frame_path)) if path]
     # Per-clip depth control video (e.g. a Blender grey-box previs of THIS shot): H3's
     # "Transfer Depth Map From Control Video" (DV) -- WanGP runs its depth estimator on
     # it and locks layout + camera move frame by frame. The control video also sets the
@@ -594,6 +849,7 @@ def build_generation_settings(
     video_length = int(clip.get("video_length") or DEFAULT_VIDEO_LENGTH)
     output_filename = f"{video['id']}_{clip['order']:03d}_{clip['id']}"
     settings = _finalize_settings(template, characters, prompt, clip.get("seed", -1), video_length, output_filename)
+    _add_clip_loras(settings, clip)
 
     if control_video_path:
         if settings.get("video_guide"):
@@ -620,12 +876,12 @@ def build_generation_settings(
         if keep_frames:
             settings["keep_frames_video_source"] = str(int(keep_frames))
 
-    if bridge_end_frame_path:
+    if end_frame_path:
         image_prompt_type = settings.get("image_prompt_type", "") or ""
         if "E" not in image_prompt_type:
             image_prompt_type += "E"
         settings["image_prompt_type"] = image_prompt_type
-        settings["image_end"] = [bridge_end_frame_path]
+        settings["image_end"] = [end_frame_path]
 
     return settings
 
@@ -697,6 +953,68 @@ def build_character_image_comfy_params(video: dict[str, Any], character: dict[st
         "lora_multiplier": float(image_gen.get("lora_multiplier", 1.0)),
         "output_prefix": f"h3studio/{video['id']}_char_{character['id']}_img_{image['id']}",
         "aspect": image.get("aspect") or "square",
+    }
+
+
+def build_character_image_h3still_params(video: dict[str, Any], character: dict[str, Any], image: dict[str, Any]) -> dict[str, Any]:
+    """An H3 still from the image generator: the prompt as typed (no Qwen trigger word), the chosen source images as
+    <Picture 1>, <Picture 2>... (H3 reference images, not edit sources: the output always has the Aspect's size)."""
+    width, height = (int(v) for v in H3_STILL_ASPECTS.get(image.get("aspect") or "square", H3_STILL_ASPECTS["square"]).split("x"))
+    return {
+        "provider": "h3still",
+        "prompt": (image.get("prompt") or "").strip(),
+        "seed": int(image.get("seed", 0)),
+        "width": width,
+        "height": height,
+        "source_paths": [p for p in (image.get("source_paths") or []) if p][:10],
+        "output_prefix": f"h3studio/{video['id']}_char_{character['id']}_img_{image['id']}",
+        "aspect": image.get("aspect") or "square",
+    }
+
+
+def build_character_image_ideogram_settings(video: dict[str, Any], character: dict[str, Any], image: dict[str, Any]) -> dict[str, Any]:
+    """Ideogram 4.6 Dev still. With source images the FIRST is edited (it sets the output size, the prompt is an edit
+    instruction) and the rest are extra references; with none it is plain text to image at the aspect's size. No trigger
+    word or LoRA (the character's Qwen ones do not apply). 12 steps, no guidance."""
+    sources = [p for p in (image.get("source_paths") or []) if p][:10]
+    return {
+        "model_type": IDEOGRAM_MODEL_TYPE,
+        "model_filename": IDEOGRAM_MODEL_FILENAME,
+        "image_mode": 1,
+        "prompt": (image.get("prompt") or "").strip(),
+        "negative_prompt": " ",
+        "seed": int(image.get("seed", -1)),
+        "resolution": IDEOGRAM_ASPECTS.get(image.get("aspect") or "square", IDEOGRAM_ASPECTS["square"]),
+        "num_inference_steps": 12,
+        "guidance_scale": 0,
+        "batch_size": 1,
+        "repeat_generation": 1,
+        "video_prompt_type": "KI" if sources else "",
+        "image_refs": sources,
+        "remove_background_images_ref": 1 if sources else 0,  # cut the people out of the references (never the main image): a reference's own scenery was pasted over the frame
+        "custom_settings": {"ideogram_mu": 1.25, "ideogram_std": 2.25, "ideogram_alpha": 0.25, "ideogram_snapback": "1"},
+        "activated_loras": [],
+        "loras_multipliers": "",
+        "output_filename": f"{video['id']}_char_{character['id']}_img_{image['id']}",
+    }
+
+
+def build_clip_still_params(video: dict[str, Any], clip: dict[str, Any], still: dict[str, Any], width: int, height: int) -> dict[str, Any]:
+    """An H3 still of a clip: the clip's own composed prompt and image references, rendered as one frame (a first frame
+    to open the clip on, or a cheap look at what the prompt gives). The clip's first frame, continuation, bridge and
+    control video are left out: a still has no timeline. Video and audio references are dropped too (images only)."""
+    still_clip = {**clip, "start_frame_path": None, "continue_from_previous": False, "bridge_to_next": False,
+                  "control_video_enabled": False}
+    settings = build_generation_settings(video, still_clip)
+    return {
+        "provider": "h3still",
+        "prompt": settings["prompt"],
+        "seed": int(still["seed"]),
+        "width": width,
+        "height": height,
+        "source_paths": list(settings.get("image_refs") or []),
+        "output_prefix": f"h3studio/{video['id']}_clip_{clip['id']}_still_{still['id']}",
+        "clip_resolution": settings.get("resolution"),
     }
 
 

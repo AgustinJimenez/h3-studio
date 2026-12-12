@@ -18,6 +18,7 @@ import {
 } from "../lib/queries";
 import { wordCount, wordCountClass, WORD_TARGET_MIN, WORD_TARGET_MAX } from "../lib/wordCount";
 import ReferenceThumb from "../components/ReferenceThumb";
+import LibraryLinkBanner from "../components/LibraryLinkBanner";
 import StatusBadge from "../components/StatusBadge";
 import GenerationParams from "../components/GenerationParams";
 import RetentionSelect from "../components/RetentionSelect";
@@ -88,6 +89,7 @@ export default function CharacterDetail() {
     <div className="mx-auto max-w-4xl px-4 pb-52 pt-6">
       <Link to="/videos/$id/characters" params={{ id }} className="inline-flex items-center gap-1"><ArrowLeft size={14} /> Characters</Link>
       <h1 className="mb-4 mt-2 text-2xl font-bold">Subject {character.order + 1}: {character.name || "(unnamed)"}</h1>
+      <LibraryLinkBanner videoId={id} character={character} />
 
       <div>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">

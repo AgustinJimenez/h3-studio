@@ -64,6 +64,18 @@ def test_a_clip_can_leave_out_the_video_references_and_keeps_the_pictures():
     assert s["image_refs"] == ["m.png"] and "<Picture 1>" in s["prompt"]
 
 
+def test_a_clips_own_loras_come_after_the_templates_with_one_multiplier_each():
+    v = _video()
+    v["template_settings"] = {**SING, "activated_loras": ["base.safetensors"], "loras_multipliers": "0.8"}
+    s = prompt.build_generation_settings(v, _clip(loras=[{"name": "style.safetensors", "multiplier": 0.6}, {"name": "", "multiplier": 1}]))
+    assert s["activated_loras"] == ["base.safetensors", "style.safetensors"] and s["loras_multipliers"] == "0.8 0.6"
+
+
+def test_no_clip_loras_leaves_the_template_untouched():
+    s = prompt.build_generation_settings(_video(), _clip())
+    assert s.get("activated_loras", []) == [] and s.get("loras_multipliers", "") == ""
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

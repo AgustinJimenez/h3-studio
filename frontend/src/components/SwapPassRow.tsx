@@ -2,8 +2,6 @@ import { Dices } from "lucide-react";
 import { useEffect, useState } from "react";
 import StatusBadge from "./StatusBadge";
 import { jobTargetDomId } from "../lib/jobFocus";
-import JobProgress from "./JobProgress";
-import { useActiveJobs } from "../lib/queries";
 import type { SwapPass } from "../schemas";
 
 function Fact({
@@ -36,7 +34,9 @@ export default function SwapPassRow({
   onRun,
   onRerun,
   onCancel,
+  simple = false,
 }: {
+  simple?: boolean; // Simple view: status, Run/Re-run and Cancel only (no seed, no details)
   pass: SwapPass;
   label: string;
   onSavePrompt: (prompt: string) => void;
@@ -46,20 +46,15 @@ export default function SwapPassRow({
 }) {
   const active = pass.status === "queued" || pass.status === "running";
   const [prompt, setPrompt] = useState(pass.prompt);
-  // Details are open while the pass is queued/running (that is when you want to know what it is doing).
-  const [open, setOpen] = useState(active);
+  // Details start closed: the scene's own status line (SwapSceneStatus) shows the queue position and progress, and 13 open
+  // detail boxes pushed it out of view.
+  const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [seed, setSeed] = useState("");
   const ownSeed = seed.trim() !== "" ? Number(seed) : undefined;
   const dirty = prompt !== pass.prompt;
   const params = pass.params;
-  // The same live progress the floating queue shows (it comes from the active-jobs list, keyed by this pass).
-  const { data: activeJobs } = useActiveJobs();
-  const job = activeJobs?.find((j) => j.target_id === pass.id);
 
-  useEffect(() => {
-    if (active) setOpen(true);
-  }, [active]);
   useEffect(() => {
     if (pass.status !== "running") return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
@@ -84,7 +79,7 @@ export default function SwapPassRow({
           {pass.mean_luma != null ? ` · luma ${pass.mean_luma}` : ""}
         </span>
         <span className="ml-auto flex items-center gap-1.5">
-          {!active && pass.status !== "blocked" && (
+          {!simple && !active && pass.status !== "blocked" && (
             <div className="relative w-36">
               <input
                 className="w-full py-0.5 pr-7 text-xs"
@@ -108,9 +103,11 @@ export default function SwapPassRow({
               </button>
             </div>
           )}
-          <button className="py-0.5 text-xs" onClick={() => setOpen((o) => !o)}>
-            {open ? "Hide details" : "Details"}
-          </button>
+          {!simple && (
+            <button className="py-0.5 text-xs" onClick={() => setOpen((o) => !o)}>
+              {open ? "Hide details" : "Details"}
+            </button>
+          )}
           {active ? (
             <button className="py-0.5 text-xs" onClick={onCancel}>
               Cancel
@@ -137,22 +134,13 @@ export default function SwapPassRow({
           )}
         </span>
       </div>
-      {pass.status === "running" && (
-        <div className="mt-1 max-w-md text-xs">
-          <JobProgress progress={job?.progress} />
-        </div>
-      )}
-      {pass.status === "queued" && job && (
-        <div className="mt-1 text-xs text-text-muted">
-          Waiting in the queue · position {job.position}
-        </div>
-      )}
+      {/* The live progress (queue position, stage, step bar, time) is shown once, in the scene's header (SwapSceneStatus). */}
       {pass.error && (
         <div className="mt-1 whitespace-pre-wrap text-xs text-danger">
           {pass.error}
         </div>
       )}
-      {open && (
+      {open && !simple && (
         <div className="mt-2 space-y-2">
           {params && (
             <div className="grid gap-x-4 gap-y-2 rounded border border-border p-2 sm:grid-cols-2 lg:grid-cols-4">

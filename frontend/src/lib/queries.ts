@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "./api";
@@ -8,9 +9,11 @@ const ACTIVE_STATUSES = new Set(["queued", "running"]);
 function videoHasActiveWork(video: { clips: Clip[]; characters: Character[] } | undefined): boolean {
   if (!video) return false;
   if (video.clips.some((c) => ACTIVE_STATUSES.has(c.status) || ACTIVE_STATUSES.has(c.upscale?.status ?? "none"))) return true;
+  if (video.clips.some((c) => c.stills.some((s) => ACTIVE_STATUSES.has(s.status)))) return true;
   for (const character of video.characters) {
     if (character.reference_videos.some((rv) => ACTIVE_STATUSES.has(rv.status) || ACTIVE_STATUSES.has(rv.upscale?.status ?? "none"))) return true;
     if (character.references.some((r) => ACTIVE_STATUSES.has(r.upscale?.status ?? "none"))) return true;
+    if (character.generated_images.some((i) => ACTIVE_STATUSES.has(i.status))) return true;
   }
   return false;
 }
@@ -20,12 +23,21 @@ export function useVideos() {
 }
 
 export function useVideo(id: string) {
+  // The live queue also sees generations this page did not start (the API, another tab, a different page of the app): whenever
+  // one of this video's jobs starts or finishes the video is fetched again, so a new result shows without a reload. Before, an idle
+  // page never looked again and kept showing the previous result until it was refreshed by hand.
+  const qc = useQueryClient();
+  const { data: jobs } = useActiveJobs();
+  const mine = (jobs ?? []).filter((j) => j.video_id === id).map((j) => `${j.job_id}:${j.status}`).join(",");
+  useEffect(() => {
+    void qc.invalidateQueries({ queryKey: ["video", id] });
+  }, [qc, id, mine]);
   return useQuery({
     queryKey: ["video", id],
     queryFn: () => api.getVideo(id),
     // Polls while anything in this video is queued/running, stops once idle —
     // replaces the manual setInterval+useEffect pattern every page hand-rolled before.
-    refetchInterval: (query) => (videoHasActiveWork(query.state.data) ? 4000 : false),
+    refetchInterval: (query) => (videoHasActiveWork(query.state.data) || mine ? 4000 : false),
   });
 }
 
@@ -141,6 +153,27 @@ export function useGenerateClip(videoId: string) {
       invalidate();
       toast.success("Clip generation queued");
     },
+    onError: (err: Error) => toast.error(err.message),
+  });
+}
+
+export function useRenderClipStills(videoId: string) {
+  const invalidate = useInvalidateVideo(videoId);
+  return useMutation({
+    mutationFn: ({ clipId, count }: { clipId: string; count: number }) => api.renderClipStills(clipId, count),
+    onSuccess: () => {
+      invalidate();
+      toast.success("Still render queued");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+}
+
+export function useDeleteClipStill(videoId: string) {
+  const invalidate = useInvalidateVideo(videoId);
+  return useMutation({
+    mutationFn: ({ clipId, stillId }: { clipId: string; stillId: string }) => api.deleteClipStill(clipId, stillId),
+    onSuccess: () => invalidate(),
     onError: (err: Error) => toast.error(err.message),
   });
 }

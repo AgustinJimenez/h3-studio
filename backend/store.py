@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 VIDEOS_ROOT = Path(__file__).resolve().parent / "data" / "videos"
 PROMPT_TAGS_PATH = Path(__file__).resolve().parent / "data" / "prompt_tags.json"
+PRESETS_PATH = Path(__file__).resolve().parent / "data" / "presets.json"
 ANIMATE_JOBS_PATH = Path(__file__).resolve().parent / "data" / "animate_jobs.json"
 ANIMATE_OUTPUT_DIR = Path(__file__).resolve().parent / "data" / "animate_jobs"
 _LOCK = threading.RLock()
@@ -194,6 +195,18 @@ def update_clip(video_id: str, clip_id: str, **fields: Any) -> None:
         video = find_video(data, video_id)
         clip = find_clip(video, clip_id)
         clip.update(fields)
+
+    mutate(apply)
+
+
+def update_clip_still(video_id: str, clip_id: str, still_id: str, **fields: Any) -> None:
+    def apply(data: dict[str, Any]) -> None:
+        clip = find_clip(find_video(data, video_id), clip_id)
+        for still in clip.get("stills") or []:
+            if still["id"] == still_id:
+                still.update(fields)
+                return
+        raise NotFound(f"still {still_id} not found")
 
     mutate(apply)
 
@@ -456,3 +469,50 @@ def migrate_reference_video_shape() -> None:
                         rv["style_prompt"] = _prompt.CINEMATIC_REALISM_PRESET
 
     mutate(apply)
+
+
+# ---------------------------------------------------------------- presets --
+# A preset is a named size + model for a clip ("Final 720p · PDD 8-step"), applied with the per-clip overrides
+# (resolution_override / model_preset). The built-in ones are the combinations this project uses; saved ones live in
+# data/presets.json.
+BUILTIN_PRESETS: list[dict[str, Any]] = [
+    {"id": "draft-288", "name": "Draft 512x288 · PDD 8-step", "resolution": "512x288", "model_preset": "pdd8"},
+    {"id": "test-576", "name": "Test 1024x576 · PDD 8-step", "resolution": "1024x576", "model_preset": "pdd8"},
+    {"id": "final-720", "name": "Final 1280x704 · PDD 8-step", "resolution": "1280x704", "model_preset": "pdd8"},
+    {"id": "final-720-20", "name": "Final 1280x704 · Pruned 20-step", "resolution": "1280x704", "model_preset": "pruned20"},
+    {"id": "hd-1080", "name": "1080p 1920x1088 · PDD 8-step", "resolution": "1920x1088", "model_preset": "pdd8"},
+    {"id": "portrait-576", "name": "Portrait 576x1024 · PDD 8-step", "resolution": "576x1024", "model_preset": "pdd8"},
+    {"id": "portrait-720", "name": "Portrait 720x1280 · PDD 8-step", "resolution": "720x1280", "model_preset": "pdd8"},
+]
+
+
+def _load_saved_presets() -> list[dict[str, Any]]:
+    if not PRESETS_PATH.exists():
+        return []
+    try:
+        return json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+
+
+def load_presets() -> list[dict[str, Any]]:
+    with _LOCK:
+        return [{**p, "builtin": True} for p in BUILTIN_PRESETS] + [{**p, "builtin": False} for p in _load_saved_presets()]
+
+
+def create_preset(name: str, resolution: str, model_preset: str) -> dict[str, Any]:
+    with _LOCK:
+        saved = _load_saved_presets()
+        preset = {"id": new_id(), "name": name.strip(), "resolution": resolution.strip(), "model_preset": model_preset.strip()}
+        saved.append(preset)
+        PRESETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        PRESETS_PATH.write_text(json.dumps(saved, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {**preset, "builtin": False}
+
+
+def delete_preset(preset_id: str) -> None:
+    with _LOCK:
+        saved = _load_saved_presets()
+        if not any(p["id"] == preset_id for p in saved):
+            raise NotFound(preset_id)
+        PRESETS_PATH.write_text(json.dumps([p for p in saved if p["id"] != preset_id], indent=2, ensure_ascii=False), encoding="utf-8")

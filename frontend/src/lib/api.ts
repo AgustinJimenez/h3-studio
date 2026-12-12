@@ -9,6 +9,8 @@ import {
   ImageProviderSchema,
   PromptTagSchema,
   AnimateJobSchema,
+  PresetSchema,
+  LibraryEntrySchema,
   type Video,
   type VideoSummary,
   type Character,
@@ -20,6 +22,8 @@ import {
   type PromptTag,
   type AnimateJob,
   type QaReport,
+  type Preset,
+  type LibraryEntry,
 } from "../schemas";
 
 // Derived from wherever this page was loaded from, so the same build works
@@ -96,6 +100,56 @@ export const api = {
     request(`/clips/${clipId}/control-video/from-swap`, { method: "POST", body: JSON.stringify(body) }),
   useClipTake: (clipId: string, takeId: string) => request<{ ok: boolean }>(`/clips/${clipId}/history/${takeId}/use`, { method: "POST" }),
   upscaleClip: (clipId: string, scale: number) => request<{ job_id: string; status: string }>(`/clips/${clipId}/upscale`, { method: "POST", body: JSON.stringify({ scale }) }),
+  trimCharacterReference: async (videoId: string, characterId: string, referenceId: string, start: number, end: number): Promise<Character> =>
+    CharacterSchema.parse(
+      await request(`/videos/${videoId}/characters/${characterId}/references/${referenceId}/trim`, { method: "POST", body: JSON.stringify({ start, end }) })
+    ),
+  trimShotReference: async (clipId: string, referenceId: string, start: number, end: number): Promise<Clip> =>
+    ClipSchema.parse(await request(`/clips/${clipId}/shot-references/${referenceId}/trim`, { method: "POST", body: JSON.stringify({ start, end }) })),
+  listPresets: async (): Promise<Preset[]> => PresetSchema.array().parse(await request("/presets")),
+  createPreset: async (body: { name: string; resolution: string; model_preset: string }): Promise<Preset> =>
+    PresetSchema.parse(await request("/presets", { method: "POST", body: JSON.stringify(body) })),
+  deletePreset: (id: string) => request(`/presets/${id}`, { method: "DELETE" }),
+  clipLoras: (clipId: string) => request<{ model_type: string; supported: boolean; loras: string[] }>(`/clips/${clipId}/loras`),
+  loraLibrary: () =>
+    request<{
+      wangp_dir: string;
+      comfy_dir: string;
+      wangp: { name: string; size_mb: number; modified: number; used_in: string[] }[];
+      comfy: { name: string; size_mb: number; modified: number }[];
+    }>("/loras/library"),
+  listLibrary: async (): Promise<LibraryEntry[]> => LibraryEntrySchema.array().parse(await request("/library")),
+  saveToLibrary: async (videoId: string, characterId: string): Promise<LibraryEntry> =>
+    LibraryEntrySchema.parse(await request("/library", { method: "POST", body: JSON.stringify({ video_id: videoId, character_id: characterId }) })),
+  addLibraryEntryToVideo: async (entryId: string, videoId: string): Promise<Character> =>
+    CharacterSchema.parse(await request(`/library/${entryId}/add-to-video`, { method: "POST", body: JSON.stringify({ video_id: videoId }) })),
+  pullFromLibrary: async (videoId: string, characterId: string): Promise<Character> =>
+    CharacterSchema.parse(await request(`/videos/${videoId}/characters/${characterId}/library/pull`, { method: "POST" })),
+  pushToLibrary: async (videoId: string, characterId: string): Promise<LibraryEntry> =>
+    LibraryEntrySchema.parse(await request(`/videos/${videoId}/characters/${characterId}/library/push`, { method: "POST" })),
+  deleteLibraryEntry: (entryId: string) => request(`/library/${entryId}`, { method: "DELETE" }),
+  uploadSoundtrack: async (videoId: string, file: File, start: number) => {
+    const form = new FormData();
+    form.append("start", String(start));
+    form.append("file", file);
+    const res = await fetch(`${API_BASE}/videos/${videoId}/soundtrack/upload`, { method: "POST", body: form });
+    if (!res.ok) throw new Error(`${res.status} ${(await res.json().catch(() => ({ detail: res.statusText }))).detail}`);
+    return res.json();
+  },
+  updateSoundtrack: (videoId: string, trackId: string, body: { start?: number; volume?: number }) =>
+    request(`/videos/${videoId}/soundtrack/${trackId}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteSoundtrack: (videoId: string, trackId: string) => request(`/videos/${videoId}/soundtrack/${trackId}`, { method: "DELETE" }),
+  setReferenceRole: async (
+    clipId: string,
+    body: { path: string; role: string; character_id?: string | null; from_character_id?: string | null; note?: string }
+  ): Promise<Clip> => ClipSchema.parse(await request(`/clips/${clipId}/reference-role`, { method: "POST", body: JSON.stringify(body) })),
+  extendClip: async (clipId: string, mode: "continue" | "last_frame" | "new" = "continue"): Promise<Clip> =>
+    ClipSchema.parse(await request(`/clips/${clipId}/extend`, { method: "POST", body: JSON.stringify({ mode }) })),
+  firstFrameFromPrevious: async (clipId: string): Promise<Clip> =>
+    ClipSchema.parse(await request(`/clips/${clipId}/first-frame-from-previous`, { method: "POST" })),
+  renderClipStills: (clipId: string, count: number) =>
+    request<{ ok: boolean; stills: string[] }>(`/clips/${clipId}/stills`, { method: "POST", body: JSON.stringify({ seed: -1, count }) }),
+  deleteClipStill: (clipId: string, stillId: string) => request(`/clips/${clipId}/stills/${stillId}`, { method: "DELETE" }),
   generateClip: (clipId: string) => request<{ job_id: string; status: string }>(`/clips/${clipId}/generate`, { method: "POST" }),
   analyzeClip: (clipId: string): Promise<QaReport> => request(`/clips/${clipId}/analyze`, { method: "POST" }),
   unloadModel: () => request<{ ok: boolean }>("/unload-model", { method: "POST" }),
@@ -108,6 +162,7 @@ export const api = {
   getModelStatus: async (): Promise<ModelStatus> => ModelStatusSchema.parse(await request("/model-status")),
   loadModel: (modelType: string) =>
     request<{ ok: boolean; model_type: string }>("/load-model", { method: "POST", body: JSON.stringify({ model_type: modelType }) }),
+  openVideoFolder: (videoId: string) => request<{ ok: boolean }>(`/videos/${videoId}/open-folder`, { method: "POST" }),
   concatVideo: async (videoId: string): Promise<Video> =>
     VideoSchema.parse(await request(`/videos/${videoId}/concat`, { method: "POST" })),
 
@@ -139,6 +194,27 @@ export const api = {
     }
     return CharacterSchema.parse(await res.json());
   },
+  // An image from the user's machine added to one clip's own references (shot references)
+  uploadShotReference: async (videoId: string, clipId: string, file: File, note: string): Promise<Clip> => {
+    const form = new FormData();
+    form.append("note", note);
+    form.append("file", file);
+    const res = await fetch(`${API_BASE}/videos/${videoId}/clips/${clipId}/shot-references/upload`, { method: "POST", body: form });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const data = await res.json();
+        detail = data.detail ? JSON.stringify(data.detail) : detail;
+      } catch {
+        // ignore, keep statusText
+      }
+      throw new Error(`${res.status} ${detail}`);
+    }
+    return ClipSchema.parse(await res.json());
+  },
+  // A new place from a frame of a finished clip: Qwen removes the people and the empty room becomes the place's picture
+  placeFromFrame: async (videoId: string, body: { clip_id: string; seconds: number; name: string; description?: string }): Promise<Character> =>
+    CharacterSchema.parse(await request(`/videos/${videoId}/places/from-frame`, { method: "POST", body: JSON.stringify(body) })),
   deleteReference: (videoId: string, characterId: string, referenceId: string) =>
     request(`/videos/${videoId}/characters/${characterId}/references/${referenceId}`, { method: "DELETE" }),
   upscaleReference: (videoId: string, characterId: string, referenceId: string) =>
